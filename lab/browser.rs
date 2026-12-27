@@ -108,7 +108,7 @@ mod single_browser {
                 drop(entry.unwrap());
             }
             sleep(Duration::from_millis(750)).await;
-            assert_eq!(client::test_setup_availability(), (20, 8));
+            assert_eq!(client::test_setup_availability(), (20, 24, 32));
             eprintln!(
                 "PASS round={round} held={limit} excess=refused payload=verified setup=released"
             );

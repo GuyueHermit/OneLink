@@ -18,8 +18,8 @@ def main():
         with (directory / "src/main.rs").open("ab") as f:
             f.write(b"\n" + (src / "lab/browser.rs").read_bytes())
         with (directory / "src/client.rs").open("ab") as f:
-            f.write(b"\n#[cfg(test)] pub fn test_setup_availability() -> (usize, usize) {"
-                    b"(NEW_CONNECTIONS.available_permits(), REATTACH.available_permits())}\n")
+            f.write(b"\n#[cfg(test)] pub fn test_setup_availability() -> (usize, usize, usize) {"
+                    b"(NEW_CONNECTIONS.available_permits(), REATTACH.available_permits(), SETUP.available_permits())}\n")
         keys = directory / "fixture"
         keys.mkdir(mode=0o700)
         issue(keys)

@@ -33,7 +33,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 const ALPN: &[u8] = b"onelink/1";
 const DATAGRAM_ALPN: &[u8] = b"onelink-udp/1";
 const NAME: &str = "onelink.test";
-const MAX_HANDSHAKES: usize = 32;
+pub(crate) const MAX_HANDSHAKES: usize = 32;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 
 // rustls 0.23.48 deprecated this provider for lack of post-quantum support.
@@ -367,12 +367,18 @@ fn select_interface(socket: &socket2::SockRef<'_>, index: Option<u32>) -> io::Re
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let id = std::num::NonZeroU32::new(index).ok_or(io::ErrorKind::InvalidInput)?;
+        // Only this socket is affected. Do not retry without the requested binding.
+        socket.bind_device_by_index_v4(Some(id))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (socket, index);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Windows-only interface option",
+            "unsupported interface selection",
         ))
     }
 }
@@ -656,6 +662,15 @@ pub async fn listen(
 mod tests {
     use super::*;
 
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn local_interface_is_explicit() {
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let fd = socket2::SockRef::from(&sock);
+        assert!(select_interface(&fd, Some(0)).is_err());
+        assert!(select_interface(&fd, Some(u32::MAX)).is_err());
+        select_interface(&fd, None).unwrap();
+    }
     #[test]
     fn link_requires_negotiated_alpn_and_leaf() {
         let chain = [

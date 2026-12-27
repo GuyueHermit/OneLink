@@ -36,6 +36,7 @@ pub struct Client {
     server: SocketAddrV4,
     #[arg(long)]
     pub identity: PathBuf,
+    /// Local interface index (Windows or Linux). No system route changes.
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
     interface: u32,
     #[arg(long, default_value = "0.0.0.0")]
@@ -76,8 +77,18 @@ pub async fn server(s: Server) -> Result<()> {
 }
 pub async fn client(c: Client) -> Result<()> {
     ensure!(
-        cfg!(windows) && endpoint(c.server),
-        "Windows personal client required"
+        cfg!(any(windows, target_os = "linux")),
+        "unsupported personal client"
+    );
+    ensure!(endpoint(c.server), "invalid site");
+    ensure!(
+        c.source.is_unspecified()
+            || !(c.source.is_loopback()
+                || c.source.is_multicast()
+                || c.source.is_broadcast()
+                || c.source.is_documentation()
+                || c.source.octets()[0] == 0),
+        "invalid source"
     );
     let mut dialer = Dialer::new(&c.identity, None)?;
     dialer.bind_source(c.source, Some(c.interface));

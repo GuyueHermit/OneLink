@@ -28,6 +28,14 @@ fn code(e: &Error) -> &'static str {
                 "identity_mismatch"
             }
             "session limit" | "session busy" => "capacity",
+            "unsupported personal client" | "unsupported interface selection" => {
+                "unsupported_platform"
+            }
+            "invalid site" => "public_ipv4_and_distinct_ports_required",
+            "invalid source" => "invalid_source_ipv4",
+            "trust directory must be a real directory" | "reparse point in trust path" => {
+                "unsafe_directory"
+            }
             "receive budget exhausted" => "receive_budget",
             "peer certificate no longer valid" => "certificate_invalid",
             "repeated recovery without progress" => "recovery_exhausted",

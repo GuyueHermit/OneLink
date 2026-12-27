@@ -47,7 +47,7 @@ pub struct Client {
     server: SocketAddrV4,
     #[arg(long)]
     source: Ipv4Addr,
-    /// Windows only. Set the interface on these sockets, never system routes.
+    /// Windows and Linux. Set the interface on these sockets, never system routes.
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
     interface: Option<u32>,
     #[arg(long)]

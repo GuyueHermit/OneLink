@@ -1,6 +1,6 @@
 [package]
 name = "onelink"
-version = "0.5.2-personal.2"
+version = "0.6.0-personal.1"
 edition = "2021"
 publish = false
 description = "OneLink: authenticated stream recovery and isolated datagrams for a private lab"
@@ -15,7 +15,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 bytes = "1"
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 quinn = { version = "0.11", default-features = false, features = ["rustls-ring", "runtime-tokio"] }
 getrandom = "0.3"
 clap = { version = "4", features = ["derive"] }

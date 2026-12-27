@@ -1,0 +1,35 @@
+name: OneLink verification
+on:
+  pull_request:
+  push:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
+      - run: cargo +1.101.0 fmt --check
+      - run: cargo +1.101.0 clippy --locked --release --all-targets -- -D warnings
+      - run: cargo +1.101.0 test --release --locked
+      - run: cargo +1.101.0 build --release --locked
+      - run: python -B lab/quick.py
+      - name: Loopback integration
+        run: python -B lab/run.py --bin target/release/onelink${{ runner.os == 'Windows' && '.exe' || '' }} --out trial/integration

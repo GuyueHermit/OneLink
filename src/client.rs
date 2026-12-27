@@ -101,7 +101,12 @@ impl Settings {
     }
     /// A brand new stream gets one eligible alternate. An already confirmed
     /// stream can wait for the network to return, but only within its lease.
-    async fn connect(&self, preferred: PathKind, auto: bool, resuming: bool) -> Result<Link> {
+    async fn connect(
+        &self,
+        preferred: PathKind,
+        auto: bool,
+        resuming: bool,
+    ) -> Result<(Link, Instant)> {
         let mut kind = preferred;
         let mut round = 0u32;
         loop {
@@ -116,10 +121,13 @@ impl Settings {
             } else {
                 3000
             };
+            // Keep the wall clock for the entire request separate from the
+            // latency of the individual path that eventually succeeds.
+            let attempt = Instant::now();
             let result =
                 timeout(Duration::from_millis(ms), self.dialer.dial(self.addr, kind)).await;
             match result {
-                Ok(Ok(link)) => return Ok(link),
+                Ok(Ok(link)) => return Ok((link, attempt)),
                 Ok(Err(err)) if !route_unavailable(&err) => return Err(err),
                 missing => {
                     self.history
@@ -128,7 +136,7 @@ impl Settings {
                         .sample(kind)
                         .finish(0, Duration::ZERO, true);
                     if !resuming && (!auto || round != 0) {
-                        return missing?;
+                        return missing?.map(|link| (link, attempt));
                     }
                     if auto {
                         eprintln!("carrier unavailable, retrying authenticated alternative");
@@ -147,14 +155,14 @@ impl Settings {
         }
     }
 }
-// Limit concurrent setup, independently of long-lived connections. Leave
-// room in the 32-slot handshake pool for interrupted streams to reattach.
+// Reserve at least 12 slots for recovery when new streams are busy and
+// 8 slots for new streams during a mass reconnect. Never exceed the server
+// handshake budget. Acquire the class permit before joining the shared FIFO.
 static NEW_CONNECTIONS: Semaphore = Semaphore::const_new(20);
-static REATTACH: Semaphore = Semaphore::const_new(8);
-async fn admission(
-    profile: Profile,
-    epoch: u64,
-) -> Result<Option<tokio::sync::SemaphorePermit<'static>>> {
+static REATTACH: Semaphore = Semaphore::const_new(24);
+static SETUP: Semaphore = Semaphore::const_new(crate::transport::MAX_HANDSHAKES);
+type Permit = tokio::sync::SemaphorePermit<'static>;
+async fn admission(profile: Profile, epoch: u64) -> Result<Option<(Permit, Permit)>> {
     if !matches!(profile, Profile::Browser) {
         return Ok(None);
     }
@@ -163,7 +171,7 @@ async fn admission(
     } else {
         &REATTACH
     };
-    Ok(Some(slots.acquire().await?))
+    Ok(Some((slots.acquire().await?, SETUP.acquire().await?)))
 }
 const RECOVERY: Duration = Duration::from_secs(8);
 fn route_unavailable(e: &anyhow::Error) -> bool {
@@ -243,8 +251,8 @@ async fn session(
         let deadline = begin + RECOVERY;
         let grant = timeout_at(deadline, admission(cfg.profile, epoch)).await??;
         // Queueing time for a local slot is not a network RTT sample.
-        let dial_started = Instant::now();
-        let mut link = timeout_at(
+        let queue_ms = begin.elapsed().as_secs_f64() * 1e3;
+        let (mut link, attempt) = timeout_at(
             deadline,
             cfg.connect(requested.unwrap_or(preferred), auto, epoch > 0),
         )
@@ -271,10 +279,11 @@ async fn session(
         link.rtt = Some(hello_started.elapsed());
         state.commit(ack)?;
         drop(grant);
-        let setup_ms = dial_started.elapsed().as_secs_f64() * 1e3;
+        let setup_ms = attempt.elapsed().as_secs_f64() * 1e3;
+        let total_ms = begin.elapsed().as_secs_f64() * 1e3;
         cfg.history.lock().unwrap().sample(kind).success(setup_ms);
         eprintln!(
-            "connected path={} epoch={epoch} setup_ms={setup_ms:.3}",
+            "connected path={} epoch={epoch} setup_ms={setup_ms:.3} queue_ms={queue_ms:.3} total_ms={total_ms:.3}",
             kind.name()
         );
         let started = Instant::now();
@@ -428,10 +437,27 @@ mod tests {
             permits.push(admission(Profile::Browser, 0).await.unwrap().unwrap())
         }
         assert!(NEW_CONNECTIONS.try_acquire().is_err());
-        assert!(admission(Profile::Browser, 1).await.unwrap().is_some());
+        let mut recovering = Vec::new();
+        for _ in 0..12 {
+            recovering.push(admission(Profile::Browser, 1).await.unwrap().unwrap());
+        }
+        assert_eq!(SETUP.available_permits(), 0);
+        assert!(
+            timeout(Duration::from_millis(20), admission(Profile::Browser, 1))
+                .await
+                .is_err()
+        );
+        assert_eq!(REATTACH.available_permits(), 12);
         assert!(admission(Profile::Balanced, 0).await.unwrap().is_none());
-        permits.pop();
-        assert!(NEW_CONNECTIONS.try_acquire().is_ok());
+        drop(permits);
+        for _ in 0..12 {
+            recovering.push(admission(Profile::Browser, 1).await.unwrap().unwrap());
+        }
+        assert_eq!(REATTACH.available_permits(), 0);
+        assert_eq!(SETUP.available_permits(), 8);
+        assert!(admission(Profile::Browser, 0).await.unwrap().is_some());
+        drop(recovering);
+        assert_eq!(SETUP.available_permits(), 32);
     }
     #[test]
     fn repeated_loss_budget_resets_on_progress() {
@@ -461,6 +487,14 @@ mod tests {
         ] {
             assert!(route_unavailable(&Error::from(kind).into()));
         }
+    }
+    #[test]
+    fn tcp_after_one_failed_quic_uses_its_own_sample() {
+        let mut h = History::default();
+        assert_eq!(h.choose(Profile::Browser), PathKind::Quic);
+        h.sample(PathKind::Quic).finish(0, Duration::ZERO, true);
+        h.sample(PathKind::Tcp).success(12.);
+        assert_eq!(h.choose(Profile::Browser), PathKind::Tcp);
     }
     #[test]
     fn profile_affects_path_selection() {
