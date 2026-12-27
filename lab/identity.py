@@ -130,8 +130,9 @@ class Enrollment:
         data, digest = public(path, csr=csr)
         copy = self.work / name
         copy.write_bytes(data)
-        parsed = self.run("req" if csr else "x509", "-in", copy, "-outform", "DER")
-        require(hashlib.sha256(parsed).hexdigest() == digest, "noncanonical input")
+        parsed = self.work / "parsed.der"
+        self.run("req" if csr else "x509", "-in", copy, "-outform", "DER", "-out", parsed)
+        require(hashlib.sha256(parsed.read_bytes()).hexdigest() == digest, "noncanonical input")
         return copy, digest
 
     def verify(self, role, ca, leaf, key=None):
@@ -149,7 +150,7 @@ class Enrollment:
             self.run("pkey", "-in", key, "-check", "-noout")
             derived = self.run("pkey", "-in", key, "-pubout")
             expected_key = self.run("x509", "-in", leaf, "-noout", "-pubkey")
-            require(derived.strip() == expected_key.strip(),
+            require(derived.strip().splitlines() == expected_key.strip().splitlines(),
                     "certificate does not match local private key")
 
     def sign(self, args):
@@ -166,7 +167,8 @@ class Enrollment:
         req, digest = self.snapshot(args.csr, "request.csr", csr=True)
         match(digest, args.confirm)
         subject = self.run("req", "-in", req, "-noout", "-verify", "-subject", "-nameopt", "RFC2253")
-        require(subject.strip().splitlines()[-1] == ("subject=CN=" + SUBJECT[args.role]).encode(), "wrong CSR role")
+        names = [line.partition(b"=")[2].strip() for line in subject.splitlines() if line.startswith(b"subject=")]
+        require(names == [("CN=" + SUBJECT[args.role]).encode()], "wrong CSR role")
         pub = self.run("req", "-in", req, "-noout", "-pubkey")
         details = self.run("pkey", "-pubin", "-pubcheck", "-text_pub", "-noout", stdin=pub)
         require(b"ASN1 OID: prime256v1" in details, "expected a P-256 enrollment request")

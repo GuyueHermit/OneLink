@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import identity
+import pki
 from run import Lab, Network, exchange, finish
 
 
@@ -20,6 +21,21 @@ BINARY = None
 def command(*args):
     with contextlib.redirect_stdout(io.StringIO()):
         return identity.cli([str(a) for a in args])
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_skip_unrelated_major_version(self):
+        with tempfile.TemporaryDirectory() as work:
+            paths = [Path(work) / name for name in ("first", "second")]
+            name = "openssl.exe" if os.name == "nt" else "openssl"
+            for path in paths:
+                path.mkdir()
+                (path / name).touch()
+            versions = [SimpleNamespace(returncode=0, stdout=v)
+                        for v in (b"OpenSSL 4.0.0", b"OpenSSL 3.6.0")]
+            with patch.dict(os.environ, {"ProgramFiles": work}), patch("os.get_exec_path", return_value=list(map(str, paths))), \
+                    patch("subprocess.run", side_effect=versions):
+                self.assertEqual(pki.openssl(), str((paths[1] / name).resolve()))
 
 
 class EnrollmentTests(unittest.TestCase):

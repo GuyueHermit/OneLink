@@ -25,7 +25,7 @@
 先在一台电脑上试试。这个演示只使用本机回环地址和随机数据，不需要 VPS、订阅、账号或管理员权限。
 
 1. 打开上方下载页，Windows 选名称包含 `windows-x86_64` 的 ZIP，Linux 选 `linux-x86_64-musl` 的压缩包。下载页自动生成的 Source code 只含源代码。
-2. 解压后进入含有 `README.md` 的目录，打开终端。演示需要 Python 3.11 或以上版本和 OpenSSL 3。Windows 也可以使用 Git for Windows 附带的 OpenSSL。
+2. 解压后进入含有 `README.md` 的目录，打开终端。演示需要 Python 3.11 或以上版本和 OpenSSL 3。Windows 会查找独立安装、Git for Windows 和 PATH 中的 OpenSSL 3。若 Git 附带其他主版本，请单独安装 OpenSSL 3。
 3. 按系统运行下面的命令。第一条显示版本，第二条启动演示。
 
 **Windows  ·  PowerShell**

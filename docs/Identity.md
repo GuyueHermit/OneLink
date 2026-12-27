@@ -4,7 +4,7 @@
 
 只想在本机体验断线恢复时，运行 `lab/quick.py` 即可。下面的流程供管理两台设备的人使用，适用于使用 `onelink.test` 的 QUIC 与 TLS/TCP 模式。
 
-需要 Python 3.11 或更新版本、OpenSSL 3 和可信的本地终端。Windows 可使用 Git for Windows 附带的 OpenSSL，将示例中的 `python3` 换成 `python`。工具只处理本地文件，不联网，也不修改系统信任库。
+需要 Python 3.11 或更新版本、OpenSSL 3 和可信的本地终端。Windows 优先使用独立安装的 OpenSSL 3，若 Git for Windows 自带 3.x 也可直接使用。将示例中的 `python3` 换成 `python`。工具只处理本地文件，不联网，也不修改系统信任库。
 
 ## 先安排好三处工作目录
 

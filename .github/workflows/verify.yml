@@ -46,6 +46,8 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r tools/requirements-windows.txt
+      - name: Check offline enrollment before compiling
+        run: python -B lab/test_identity.py
       - run: cargo fmt --check
       - run: cargo clippy --locked --release --target ${{ matrix.target }} --all-targets -- -D warnings
       - run: cargo test --release --locked --target ${{ matrix.target }}

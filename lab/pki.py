@@ -6,14 +6,31 @@ import subprocess
 
 
 def openssl():
-    paths = [shutil.which("openssl")]
+    # Keep a bundled, different major version from shadowing OpenSSL 3.
+    # Probe only explicit installations and the operator's executable PATH.
+    candidates = []
     if os.name == "nt":
-        git = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git"
-        paths[:0] = [git / arch / "bin" / "openssl.exe" for arch in ("ucrt64", "mingw64")]
-    for p in paths:
-        if p and Path(p).is_file():
-            return str(p)
-    raise RuntimeError("OpenSSL 3 is required to generate test identities")
+        base = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        candidates.extend(base / name / "bin" / "openssl.exe" for name in
+                          ("OpenSSL-Win64", "OpenSSL", "Git/ucrt64", "Git/mingw64"))
+    for part in os.get_exec_path():
+        if not part or not Path(part).is_absolute() or Path(part).resolve() == Path.cwd().resolve():
+            continue
+        binary = Path(part) / ("openssl.exe" if os.name == "nt" else "openssl")
+        if binary.is_file():
+            candidates.append(binary)
+    for p in dict.fromkeys(candidates):
+        if not p.is_file():
+            continue
+        try:
+            result = subprocess.run([str(p.resolve()), "version"], stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=6,
+                                    env={**os.environ, "OPENSSL_CONF": os.devnull})
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0 and result.stdout.startswith(b"OpenSSL 3."):
+            return str(p.resolve())
+    raise RuntimeError("OpenSSL 3 is required. Check the installation and executable PATH.")
 
 
 def issue(root, *, days=2):
