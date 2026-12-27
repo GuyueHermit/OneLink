@@ -2,7 +2,15 @@
 
 [返回首页](README.md) · [运行模式](docs/Usage.md)
 
-## v0.6.0-personal.1
+## v0.7.0-personal.1
+
+[隐私与恢复报告](docs/Privacy.md)列出 Linux 本机的对照方法、原始 JSON 和复现命令。客户与服务端均为本次源代码。个人模式测试在临时副本里直接调用传输与会话函数，私网入口回归使用编译好的程序。所有证书和数据均为测试生成。
+
+- 两个平台继续检查格式、Clippy、单元、集成、安全与短时运行。新增服务名签发、错误证书拒绝、可见握手字段、协议不匹配时无额外连接、空闲流量与复用检查。
+- 并发任务在 Linux 下分别运行原生切换和个人 HTTPS 恢复。三组个人满载测试每组 192 条流，核对实际握手、后端连接编号、字节、恢复代次与 EOF。单向中断另有内存通道测试。
+- [自动检查](https://github.com/GuyueHermit/OneLink/actions/workflows/verify.yml)在主分支上重新构建和测试，只有全部任务通过才会发布预发布包并签发来源证明。下方的旧版长测、吞吐和延迟记录不代表 v0.7 的公网表现。
+
+## v0.6.0-personal.1 的历史结果
 
 [自动检查](https://github.com/GuyueHermit/OneLink/actions/workflows/verify.yml)分别构建 Windows x86-64 MSVC 和 Linux x86-64 musl，检查 Rust 格式、Clippy、单元测试、回环集成、设备与身份、连续选路和短时间运行。打包后重新解压再运行演示。独立的 Linux 任务验证 192 路接入、回收和并发恢复。CI 的一分钟检查与单进程连续 24 小时测试分开报告。
 
@@ -94,7 +102,7 @@ ONELINK_ISOLATED=1 python3 -B lab/run.py --vm --bin target/release/onelink --out
 <a id="verify"></a>
 ## 校验下载
 
-从同一预发布页面下载 `SHA256SUMS.txt`，对照对应的文件名。在 Windows 使用 `Get-FileHash -Algorithm SHA256 文件名`，在 Linux 使用 `sha256sum 文件名`。摘要用于检查文件是否与发布内容一致。v0.6.0-personal.1 的发布流程还对两个压缩包和校验清单生成 GitHub 构建来源证明。使用支持 attestation 的 GitHub CLI，在解压前运行以下命令。把 `ARCHIVE` 换成实际下载文件名。
+从同一预发布页面下载 `SHA256SUMS.txt`，对照对应的文件名。在 Windows 使用 `Get-FileHash -Algorithm SHA256 文件名`，在 Linux 使用 `sha256sum 文件名`。摘要用于检查文件是否与发布内容一致。自 v0.6.0-personal.1 起，发布流程还对两个压缩包和校验清单生成 GitHub 构建来源证明。使用支持 attestation 的 GitHub CLI，在解压前运行以下命令。把 `ARCHIVE` 换成实际下载文件名。
 
 ~~~sh
 gh attestation verify ARCHIVE --repo GuyueHermit/OneLink --signer-workflow GuyueHermit/OneLink/.github/workflows/verify.yml

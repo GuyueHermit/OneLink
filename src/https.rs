@@ -25,7 +25,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::{mpsc, Mutex, OwnedSemaphorePermit, Semaphore},
     task::JoinHandle,
-    time::timeout,
+    time::{interval_at, timeout, Instant, MissedTickBehavior},
 };
 
 const RESOURCE: &str = "/v1/stream";
@@ -51,8 +51,29 @@ pub fn lab_name(input: String) -> Result<String> {
 
 use crate::transport::Peer;
 
-// Only overlapping requests share a carrier. The pool retains a weak
-// reference, so the final stream releases its driver without a timer.
+// Personal connections share one liveness check per carrier in each
+// direction, independent of the number of active streams. Keep the tick
+// anchored to send time so a late PONG does not extend the next deadline.
+async fn watchdog(personal: bool, pings: Option<h2::PingPong>) {
+    if !personal {
+        return std::future::pending().await;
+    }
+    let Some(mut pings) = pings else { return };
+    const EVERY: Duration = Duration::from_secs(4);
+    const LIMIT: Duration = Duration::from_millis(2500);
+    let mut ticks = interval_at(Instant::now() + EVERY, EVERY);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        if !matches!(
+            timeout(LIMIT, pings.ping(h2::Ping::opaque())).await,
+            Ok(Ok(_))
+        ) {
+            return;
+        }
+    }
+}
+
 struct Driver(JoinHandle<()>);
 impl Drop for Driver {
     fn drop(&mut self) {
@@ -67,6 +88,12 @@ struct Carrier {
     driver: Driver,
     retired: AtomicBool,
     slots: Arc<Semaphore>,
+}
+
+impl Carrier {
+    fn healthy(&self) -> bool {
+        !self.retired.load(Ordering::Acquire) && !self.driver.0.is_finished()
+    }
 }
 
 struct Lease {
@@ -190,59 +217,115 @@ fn binary_body(headers: &HeaderMap) -> bool {
         && !headers.contains_key(header::CONTENT_LENGTH)
         && !headers.contains_key(header::TRANSFER_ENCODING)
 }
+// Never keep an idle TLS channel alive. Only leases own strong references.
+// Connections undergoing retirement can drain without blocking replacements.
+#[derive(Default)]
+struct Inventory {
+    entries: Mutex<Vec<Weak<Carrier>>>,
+    dialing: Mutex<()>,
+}
+
 #[derive(Clone, Default)]
-pub struct Pool(Arc<Mutex<Weak<Carrier>>>);
+pub struct Pool {
+    inventory: Arc<Inventory>,
+    personal: bool,
+}
+
 impl Pool {
-    // Each Dialer owns a private pool with one TLS identity and origin.
-    // Single-flight establishment, but no lock across HTTP requests or I/O
-    // on an established connection. Callers enforce their own dial deadline.
+    pub fn personal() -> Self {
+        Self {
+            personal: true,
+            ..Self::default()
+        }
+    }
+
+    async fn checkout(
+        &self,
+        addr: SocketAddr,
+        name: &str,
+    ) -> Result<Option<(Arc<Carrier>, OwnedSemaphorePermit)>> {
+        let mut entries = self.inventory.entries.lock().await;
+        entries.retain(|c| c.upgrade().is_some_and(|c| c.healthy()));
+        for c in entries.iter().filter_map(Weak::upgrade) {
+            if c.addr == addr && c.name == name {
+                if let Ok(slot) = c.slots.clone().try_acquire_owned() {
+                    return Ok(Some((c, slot)));
+                }
+            }
+        }
+        let limit = if self.personal {
+            crate::personal::LOCAL_SESSIONS.div_ceil(STREAMS as usize)
+        } else {
+            1
+        };
+        ensure!(entries.len() < limit, "HTTP/2 carrier capacity");
+        Ok(None)
+    }
+
+    // Only one TLS setup per Dialer can be pending. A free slot on an
+    // existing carrier remains usable even while a new TLS setup stalls.
+    async fn acquire<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        &self,
+        addr: SocketAddr,
+        name: &str,
+        connect: impl Future<Output = Result<(S, Peer)>>,
+    ) -> Result<(Arc<Carrier>, OwnedSemaphorePermit)> {
+        if let Some(found) = self.checkout(addr, name).await? {
+            return Ok(found);
+        }
+        let _dialing = self.inventory.dialing.lock().await;
+        if let Some(found) = self.checkout(addr, name).await? {
+            return Ok(found);
+        }
+        let (stream, peer) = connect.await?;
+        let (sender, mut conn) = h2::client::Builder::new()
+            .enable_push(false)
+            .initial_window_size(WINDOW)
+            .initial_connection_window_size(CONNECTION_WINDOW)
+            .max_send_buffer_size(SEND_LIMIT)
+            .max_header_list_size(HEADER_LIMIT)
+            .handshake::<_, Bytes>(stream)
+            .await?;
+        let health = watchdog(self.personal, conn.ping_pong());
+        let carrier = Arc::new(Carrier {
+            addr,
+            name: name.to_owned(),
+            peer,
+            sender,
+            driver: Driver(tokio::spawn(async move {
+                tokio::select! {
+                    _ = health => {}
+                    _ = conn => {}
+                }
+            })),
+            retired: AtomicBool::new(false),
+            slots: Arc::new(Semaphore::new(STREAMS as usize)),
+        });
+        // The opener owns a slot before the pool publishes its carrier.
+        let slot = carrier.slots.clone().try_acquire_owned()?;
+        self.inventory
+            .entries
+            .lock()
+            .await
+            .push(Arc::downgrade(&carrier));
+        eprintln!("h2 carrier established");
+        Ok((carrier, slot))
+    }
+
     pub async fn open<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         &self,
         addr: SocketAddr,
         name: &str,
         connect: impl Future<Output = Result<(S, Peer)>>,
     ) -> Result<Link> {
-        let mut current = self.0.lock().await;
-        let carrier = match current.upgrade().filter(|c| {
-            c.addr == addr
-                && c.name == name
-                && !c.retired.load(Ordering::Acquire)
-                && !c.driver.0.is_finished()
-        }) {
-            Some(c) => c,
-            None => {
-                let (stream, peer) = connect.await?;
-                let (sender, conn) = h2::client::Builder::new()
-                    .enable_push(false)
-                    .initial_window_size(WINDOW)
-                    .initial_connection_window_size(CONNECTION_WINDOW)
-                    .max_send_buffer_size(SEND_LIMIT)
-                    .max_header_list_size(HEADER_LIMIT)
-                    .handshake::<_, Bytes>(stream)
-                    .await?;
-                let c = Arc::new(Carrier {
-                    addr,
-                    name: name.to_owned(),
-                    peer,
-                    sender,
-                    driver: Driver(tokio::spawn(async move {
-                        let _ = conn.await;
-                    })),
-                    retired: AtomicBool::new(false),
-                    slots: Arc::new(Semaphore::new(STREAMS as usize)),
-                });
-                *current = Arc::downgrade(&c);
-                eprintln!("h2 carrier established");
-                c
-            }
-        };
-        drop(current);
+        let (carrier, slot) = self.acquire(addr, name, connect).await?;
         let lease = Lease {
             client: Some(carrier.clone()),
-            _slot: carrier.slots.clone().try_acquire_owned()?,
+            _slot: slot,
             ended: false,
         };
         let mut sender = carrier.sender.clone().ready().await?;
+        ensure!(carrier.healthy(), "HTTP/2 carrier retired");
         (carrier.peer.verify)()?;
         let req = Request::post(format!("https://{name}:{}{RESOURCE}", addr.port()))
             .version(http::Version::HTTP_2)
@@ -258,12 +341,14 @@ impl Pool {
         Ok(link(resp.into_body(), tx, &carrier.peer, lease))
     }
 }
-fn route<T>(req: &Request<T>, name: &str, ended: bool) -> StatusCode {
+fn route<T>(req: &Request<T>, name: &str, port: Option<u16>, ended: bool) -> StatusCode {
     let uri = req.uri();
     if uri.scheme_str() != Some("https")
-        || !uri
-            .authority()
-            .is_some_and(|a| a.host().eq_ignore_ascii_case(name) && !a.as_str().contains('@'))
+        || !uri.authority().is_some_and(|a| {
+            a.host().eq_ignore_ascii_case(name)
+                && !a.as_str().contains('@')
+                && port.is_none_or(|expected| a.port_u16() == Some(expected))
+        })
         || req.headers().contains_key(header::HOST)
     {
         return StatusCode::MISDIRECTED_REQUEST;
@@ -290,6 +375,7 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     policy: Policy,
     admissions: mpsc::Sender<Link>,
     carrier_slot: OwnedSemaphorePermit,
+    personal_port: Option<u16>,
 ) -> Result<()> {
     // Bind to this grant before waiting for the preface. Re-adding a leaf
     // must not revive a connection whose original grant was withdrawn.
@@ -312,6 +398,8 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     // application admission here: that would also stall all its siblings.
     tokio::spawn(async move {
         let _carrier = carrier_slot;
+        let health = watchdog(personal_port.is_some(), conn.ping_pong());
+        tokio::pin!(health);
         let slots = Arc::new(Semaphore::new(STREAMS as usize));
         loop {
             let idle = slots.available_permits() == STREAMS as usize;
@@ -319,6 +407,7 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 biased;
                 _ = &mut revoked => return,
                 _ = admissions.closed() => return,
+                _ = &mut health => return,
                 next = timeout(Duration::from_secs(4), conn.accept()) => next,
             };
             let (req, mut reply) = match next {
@@ -329,7 +418,7 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             if !policy.permits(&peer.leaf) || (peer.verify)().is_err() {
                 return;
             }
-            let status = route(&req, &name, req.body().is_end_stream());
+            let status = route(&req, &name, personal_port, req.body().is_end_stream());
             let response = Response::builder()
                 .status(status)
                 .header(header::CACHE_CONTROL, "no-store");
@@ -386,6 +475,9 @@ mod tests {
     impl Lab {
         const NAME: &str = "relay.lab.test";
         async fn start() -> (Self, Link) {
+            Self::with_pool(Pool::default()).await
+        }
+        async fn with_pool(pool: Pool) -> (Self, Link) {
             let mut nonce = [0; 16];
             getrandom::fill(&mut nonce).unwrap();
             let root =
@@ -421,8 +513,8 @@ mod tests {
                 policy.clone(),
                 tx,
                 slot,
+                pool.personal.then_some(443),
             ));
-            let pool = Pool::default();
             let first = pool
                 .open("127.0.0.1:443".parse().unwrap(), Self::NAME, async {
                     Ok((a, client_peer))
@@ -513,6 +605,7 @@ mod tests {
                 lab.policy.clone(),
                 tx,
                 slots.clone().try_acquire_owned().unwrap(),
+                None,
             );
             tokio::pin!(setup);
             assert!(timeout(Duration::from_millis(20), &mut setup)
@@ -552,6 +645,213 @@ mod tests {
         .unwrap();
     }
 
+    fn authorized_peer() -> Peer {
+        Peer {
+            leaf: vec![1],
+            verify: Arc::new(|| Ok(())),
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_setup_does_not_block_reuse_or_leak_the_dial_lock() {
+        let (lab, _first) = Lab::with_pool(Pool::personal()).await;
+        let pool = &lab.pool;
+        // Simulate an additional handshake while an existing connection
+        // remains usable. No request may jump between the two authorities.
+        let mut setup = Box::pin(pool.open::<DuplexStream>(
+            "127.0.0.1:9443".parse().unwrap(),
+            Lab::NAME,
+            std::future::pending(),
+        ));
+        assert!(timeout(Duration::from_millis(20), &mut setup)
+            .await
+            .is_err());
+        assert!(pool.inventory.dialing.try_lock().is_err());
+        let _link = timeout(Duration::from_secs(2), lab.reuse(443, Lab::NAME))
+            .await
+            .unwrap()
+            .unwrap();
+        drop(setup);
+        assert!(pool.inventory.dialing.try_lock().is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn healthy_pings_survive_multiple_idle_periods() {
+        let (a, b) = duplex(65536);
+        let (client, server) =
+            tokio::try_join!(h2::client::handshake(a), h2::server::handshake(b)).unwrap();
+        let (_sender, mut client) = client;
+        let mut server = server;
+        let client_health = watchdog(true, client.ping_pong());
+        let server_health = watchdog(true, server.ping_pong());
+        tokio::select! {
+            _ = client => panic!("client disconnected"),
+            _ = server.accept() => panic!("unexpected request or disconnect"),
+            _ = client_health => panic!("client PING failed"),
+            _ = server_health => panic!("server PING failed"),
+            _ = tokio::time::sleep(Duration::from_secs(130)) => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_personal_pool_is_bounded_and_replaces_retired_carriers() {
+        const COUNT: usize = crate::personal::LOCAL_SESSIONS;
+        const CAP: usize = COUNT.div_ceil(STREAMS as usize);
+        timeout(Duration::from_secs(10), async {
+            let (lab, _first) = Lab::start().await;
+            let pool = Pool::personal();
+            let (tx, mut rx) = mpsc::channel(COUNT + 1);
+            let carriers = Arc::new(Semaphore::new(CAP + 1));
+            let open = || {
+                let pool = pool.clone();
+                let tx = tx.clone();
+                let policy = lab.policy.clone();
+                let permits = carriers.clone();
+                async move {
+                    pool.open("127.0.0.1:9443".parse().unwrap(), Lab::NAME, async move {
+                        let slot = permits.try_acquire_owned()?;
+                        let (a, b) = duplex(64 * 1024);
+                        tokio::spawn(accept(
+                            b,
+                            authorized_peer(),
+                            Lab::NAME.into(),
+                            policy,
+                            tx,
+                            slot,
+                            Some(9443),
+                        ));
+                        Ok((a, authorized_peer()))
+                    })
+                    .await
+                }
+            };
+            let mut jobs = tokio::task::JoinSet::new();
+            for _ in 0..COUNT {
+                jobs.spawn(open());
+            }
+            let mut links = Vec::new();
+            while let Some(done) = jobs.join_next().await {
+                links.push(done.unwrap().unwrap());
+            }
+            assert_eq!(rx.len(), COUNT);
+            assert_eq!(carriers.available_permits(), 1);
+            assert!(open().await.is_err());
+            // An unclean loss retires its carrier, even though 31 siblings
+            // still hold it. The replacement must use a fresh channel.
+            drop(links.pop().unwrap());
+            let mut replacement = open().await.unwrap();
+            assert_eq!(carriers.available_permits(), 0);
+            assert_eq!(rx.len(), COUNT + 1);
+            for l in &mut links {
+                l.writer.write_all(b"x").await.unwrap();
+            }
+            replacement.writer.write_all(b"y").await.unwrap();
+            let mut remaining = 0;
+            for _ in 0..COUNT {
+                let mut server = rx.recv().await.unwrap();
+                if let Ok(byte) = server.reader.read_u8().await {
+                    assert_eq!(byte, b'x');
+                    remaining += 1;
+                }
+            }
+            assert_eq!(remaining, COUNT - 1);
+            assert_eq!(
+                rx.recv().await.unwrap().reader.read_u8().await.unwrap(),
+                b'y'
+            );
+            drop(links);
+            drop(replacement);
+            drop(carriers.acquire_many((CAP + 1) as u32).await.unwrap());
+            assert!(pool
+                .inventory
+                .entries
+                .lock()
+                .await
+                .iter()
+                .all(|w| w.upgrade().is_none()));
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn cut_one_direction(policy: Policy, upstream: bool) {
+        let (client_io, front) = duplex(65536);
+        let (back, server_io) = duplex(65536);
+        let (cut, signal) = tokio::sync::oneshot::channel::<()>();
+        let _bridge = Driver(tokio::spawn(async move {
+            // Stop forwarding one direction without propagating EOF or a
+            // reset in either. Each endpoint must independently time out.
+            let (mut fr, mut fw) = tokio::io::split(front);
+            let (mut br, mut bw) = tokio::io::split(back);
+            let up = tokio::io::copy(&mut fr, &mut bw);
+            let down = tokio::io::copy(&mut br, &mut fw);
+            tokio::pin!(up, down);
+            tokio::select! {
+                _ = &mut up => return,
+                _ = &mut down => return,
+                _ = signal => {}
+            }
+            if upstream {
+                let _ = down.await;
+            } else {
+                let _ = up.await;
+            }
+            std::future::pending::<()>().await;
+        }));
+        let (tx, mut rx) = mpsc::channel(1);
+        let slots = Arc::new(Semaphore::new(1));
+        tokio::spawn(accept(
+            server_io,
+            authorized_peer(),
+            Lab::NAME.into(),
+            policy,
+            tx,
+            slots.clone().try_acquire_owned().unwrap(),
+            Some(8443),
+        ));
+        let pool = Pool::personal();
+        let addr = "127.0.0.1:8443".parse().unwrap();
+        let mut client = pool
+            .open(addr, Lab::NAME, async {
+                Ok((client_io, authorized_peer()))
+            })
+            .await
+            .unwrap();
+        let mut server = rx.recv().await.unwrap();
+        client.writer.write_all(b"1").await.unwrap();
+        assert_eq!(server.reader.read_u8().await.unwrap(), b'1');
+        cut.send(()).unwrap();
+        timeout(Duration::from_secs(7), async {
+            for link in [&mut client, &mut server] {
+                assert!(link.reader.read_u8().await.is_err());
+                assert!(link.writer.write_all(b"2").await.is_err());
+            }
+            assert_eq!(slots.available_permits(), 1);
+            assert!(pool.checkout(addr, Lab::NAME).await.unwrap().is_none());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_way_loss_wakes_both_ends_and_releases_carrier() {
+        let (mut lab, mut quiet) = Lab::start().await;
+        let mut legacy = lab.server.recv().await.unwrap();
+        timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                cut_one_direction(lab.policy.clone(), true),
+                cut_one_direction(lab.policy.clone(), false),
+            );
+            quiet.writer.write_all(b"ok").await.unwrap();
+            assert_eq!(
+                legacy.reader.read_u16().await.unwrap(),
+                u16::from_be_bytes(*b"ok")
+            );
+        })
+        .await
+        .unwrap();
+    }
+
     #[test]
     fn restricted_origin_and_routes() {
         assert_eq!(lab_name("Relay.Lab.test".into()).unwrap(), "relay.lab.test");
@@ -569,8 +869,23 @@ mod tests {
             .header(header::CONTENT_TYPE, BINARY)
             .body(())
             .unwrap();
-        assert_eq!(route(&good, n, false), StatusCode::OK);
-        assert_ne!(route(&good, n, true), StatusCode::OK);
+        assert_eq!(route(&good, n, None, false), StatusCode::OK);
+        assert_eq!(
+            route(&good, n, Some(9443), false),
+            StatusCode::MISDIRECTED_REQUEST
+        );
+        let with_port = Request::get("https://relay.lab.test:9443/healthz")
+            .body(())
+            .unwrap();
+        assert_eq!(
+            route(&with_port, n, Some(9443), true),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            route(&with_port, n, Some(9444), true),
+            StatusCode::MISDIRECTED_REQUEST
+        );
+        assert_ne!(route(&good, n, None, true), StatusCode::OK);
         for uri in [
             "https://another.test/v1/stream",
             "https://relay.lab.test/v1/stream?x=1",
@@ -581,7 +896,7 @@ mod tests {
                 .header(header::CONTENT_TYPE, BINARY)
                 .body(())
                 .unwrap();
-            assert_ne!(route(&req, n, false), StatusCode::OK);
+            assert_ne!(route(&req, n, None, false), StatusCode::OK);
         }
     }
     #[test]

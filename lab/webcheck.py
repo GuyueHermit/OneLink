@@ -18,10 +18,6 @@ import tempfile
 import threading
 import time
 
-import h2
-import h2.connection
-import h2.events
-
 from pki import issue
 from run import Echo, LOCAL, Process, exchange, finish, port_at, require, wait
 
@@ -82,14 +78,19 @@ def client_hello(raw):
 
 class Meter:
     """Forward one connection on 127.0.0.1, retaining only bounded temporary buffers."""
-    def __init__(self, port):
+    def __init__(self, port, listener=None):
         self.port = port
         self.up, self.down = bytearray(), bytearray()
-        self.listener = socket.socket()
-        self.listener.bind((LOCAL, 0))
-        self.address = self.listener.getsockname()
-        self.listener.listen(1)
-        self.listener.settimeout(4)
+        self.owned = listener is None
+        self.duration_ms = None
+        if self.owned:
+            listener = socket.socket()
+            listener.bind((LOCAL, 0))
+            listener.listen(1)
+            listener.settimeout(4)
+        self.listener = listener
+        self.address = listener.getsockname()
+        require(self.address[0] == LOCAL, "expected a loopback meter")
         self.worker = threading.Thread(target=self.serve, daemon=True)
         self.worker.start()
 
@@ -106,15 +107,21 @@ class Meter:
     def serve(self):
         with contextlib.suppress(OSError):
             app, _ = self.listener.accept()
+            start = time.perf_counter()
             with app, socket.create_connection((LOCAL, self.port), timeout=5) as service:
-                app.settimeout(5)
+                for sock in (app, service):
+                    sock.settimeout(20)
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 up = threading.Thread(target=self.copy, args=(app, service, self.up), daemon=True)
                 up.start()
                 self.copy(service, app, self.down)
                 up.join(5)
+                if not up.is_alive():
+                    self.duration_ms = round((time.perf_counter()-start)*1000, 3)
 
     def close(self):
-        self.listener.close()
+        if self.owned:
+            self.listener.close()
         self.worker.join(6)
         require(not self.worker.is_alive(), "local byte meter did not close")
 
@@ -168,6 +175,9 @@ def returned(body, marker):
 def request(root, address, marker=None, *, path=PATH, authority=NAME, identity="client", name=NAME,
             alpn="h2", media=MEDIA, extra_headers=(), rejected=False):
     """One independent HTTPS request per mTLS connection."""
+    import h2.connection
+    import h2.events
+
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_verify_locations(cafile=root/"client/ca.pem")
@@ -316,6 +326,7 @@ def run(exe, root, result):
 
 
 def main():
+    import h2
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--bin", type=Path, required=True)
     cli.add_argument("--out", type=Path, required=True)

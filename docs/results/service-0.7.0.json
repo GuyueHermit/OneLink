@@ -1,0 +1,80 @@
+{
+  "version": "0.7.0-personal.1",
+  "system": "Linux",
+  "arch": "x86_64",
+  "fixture_source_sha256": "86ad4558900547e2f4bb5a4693d55c9e562b18e9eff482b4e84b44a4ff1806bf",
+  "sessions": 192,
+  "model": "IPv4 loopback, both directions interrupted on existing carriers, no FIN",
+  "runs": [
+    {
+      "mode": "h2",
+      "loss": "active",
+      "warm_ms": 156,
+      "idle_ms": 8001,
+      "up": 936,
+      "down": 914,
+      "initial": 6,
+      "total": 12,
+      "hellos": 12,
+      "resume_ms": 0,
+      "accepted": 192,
+      "verified": 192,
+      "bytes": 3151872,
+      "finished": 192,
+      "echo_ms": {
+        "count": 192,
+        "p50": 620.977,
+        "p95": 659.415,
+        "p99": 659.963,
+        "p100": 660.059
+      }
+    },
+    {
+      "mode": "h2",
+      "loss": "idle",
+      "warm_ms": 511,
+      "idle_ms": 8001,
+      "up": 936,
+      "down": 936,
+      "initial": 6,
+      "total": 12,
+      "hellos": 12,
+      "resume_ms": 6035,
+      "accepted": 192,
+      "verified": 192,
+      "bytes": 3151872,
+      "finished": 192,
+      "echo_ms": {
+        "count": 192,
+        "p50": 6094.48,
+        "p95": 6099.961,
+        "p99": 6101.274,
+        "p100": 6101.416
+      }
+    },
+    {
+      "mode": "tcp",
+      "loss": "idle",
+      "warm_ms": 359,
+      "idle_ms": 8003,
+      "up": 31488,
+      "down": 31488,
+      "initial": 192,
+      "total": 384,
+      "hellos": 384,
+      "resume_ms": 6598,
+      "accepted": 192,
+      "verified": 192,
+      "bytes": 3151872,
+      "finished": 192,
+      "echo_ms": {
+        "count": 192,
+        "p50": 6615.48,
+        "p95": 6617.174,
+        "p99": 6617.351,
+        "p100": 6617.356
+      }
+    }
+  ],
+  "ok": true
+}

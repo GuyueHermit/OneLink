@@ -246,4 +246,6 @@ mod burst {
         fallback.abort();
         Ok(())
     }
+
+    // Personal service fixture
 }

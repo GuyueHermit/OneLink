@@ -55,6 +55,8 @@ jobs:
       - run: python -B lab/run.py --bin ${{ matrix.bin }} --out trial/integration
       - run: python -B lab/hardening.py --bin ${{ matrix.bin }} --out trial/hardening.json
       - run: python -B lab/test_identity.py --bin ${{ matrix.bin }}
+      - name: Verify public TLS fields, idle traffic and rejection without fallback
+        run: python -B lab/privacy.py --bin ${{ matrix.bin }} --out trial/privacy.json
       - run: python -B lab/selection.py --bin ${{ matrix.bin }} --out trial/selection.json
       - run: python -B lab/soak.py --seconds 60 --max-growth-mib 64 --bin ${{ matrix.bin }} --out trial/soak
       - name: Test the extracted release before upload
@@ -71,6 +73,7 @@ jobs:
           path: |
             trial/integration/lab.json
             trial/hardening.json
+            trial/privacy.json
             trial/selection.json
             trial/soak/summary.json
           if-no-files-found: error
@@ -93,10 +96,13 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/isolated"
           python -B lab/browser.py
           python -B lab/burst.py --out trial/burst.json
+          python -B lab/service.py --out trial/service.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: burst
-          path: trial/burst.json
+          path: |
+            trial/burst.json
+            trial/service.json
           if-no-files-found: error
           retention-days: 14
 
@@ -104,7 +110,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.repository == 'GuyueHermit/OneLink' &&
-      github.event.head_commit.message == 'Release OneLink v0.6.0-personal.1'
+      github.event.head_commit.message == 'Release OneLink v0.7.0-personal.1'
     needs: [verify, concurrent]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -127,7 +133,7 @@ jobs:
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           test "$(find . -type f | wc -l)" -eq 2
-          sha256sum OneLink-v0.6.0-personal.1-linux-x86_64-musl.tar.gz OneLink-v0.6.0-personal.1-windows-x86_64.zip > SHA256SUMS.txt
+          sha256sum OneLink-v0.7.0-personal.1-linux-x86_64-musl.tar.gz OneLink-v0.7.0-personal.1-windows-x86_64.zip > SHA256SUMS.txt
           gh api "repos/$GITHUB_REPOSITORY/contents/docs/Release.md?ref=$GITHUB_SHA" --jq .content | base64 --decode > ../notes.md
           test -s ../notes.md
       - name: Attest both archives and checksums
@@ -139,5 +145,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.6.0-personal.1 dist/* --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "OneLink v0.6.0-personal.1" --prerelease --latest=false --notes-file notes.md
+          gh release create v0.7.0-personal.1 dist/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "OneLink v0.7.0-personal.1" --prerelease --latest=false --notes-file notes.md

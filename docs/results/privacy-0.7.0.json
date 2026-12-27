@@ -1,0 +1,111 @@
+{
+  "network": "IPv4 loopback",
+  "platform": "Linux",
+  "binary_sha256": "3380079fd5879b9d532b44fafbdd75ac7a956f535c81c85bc4e21bd16cc2d8a8",
+  "tcp": {
+    "streams": 3,
+    "tls_connections": 3,
+    "carriers": [
+      {
+        "client_hello_bytes": 295,
+        "sni": "onelink.test",
+        "alpn": [
+          "onelink/1"
+        ],
+        "marker_bytes": 64,
+        "marker_visible": false,
+        "duration_ms": 6724.262,
+        "tls_up_bytes": 133337,
+        "tls_down_bytes": 133340
+      },
+      {
+        "client_hello_bytes": 295,
+        "sni": "onelink.test",
+        "alpn": [
+          "onelink/1"
+        ],
+        "marker_bytes": 64,
+        "marker_visible": false,
+        "duration_ms": 6720.257,
+        "tls_up_bytes": 133420,
+        "tls_down_bytes": 133340
+      },
+      {
+        "client_hello_bytes": 295,
+        "sni": "onelink.test",
+        "alpn": [
+          "onelink/1"
+        ],
+        "marker_bytes": 64,
+        "marker_visible": false,
+        "duration_ms": 6716.014,
+        "tls_up_bytes": 133337,
+        "tls_down_bytes": 133259
+      }
+    ],
+    "first_echo_ms": [
+      6.146,
+      4.176,
+      5.168
+    ],
+    "idle_ms": 6200.115,
+    "idle_tls_up_bytes": 369,
+    "idle_tls_down_bytes": 369,
+    "post_idle_echo_all_ms": 1.435,
+    "payload_bytes_each_direction": 393216,
+    "echo_mbps": 467.002,
+    "target_connections": 3,
+    "verified_fin": true
+  },
+  "h2_no_downgrade": {
+    "reset": true,
+    "target_connections": 0,
+    "extra_attempts": 0,
+    "attempts": [
+      {
+        "client_hello_bytes": 290,
+        "sni": "relay.lab.test",
+        "alpn": [
+          "h2"
+        ],
+        "marker_bytes": 64,
+        "marker_visible": false,
+        "duration_ms": 2.738,
+        "tls_up_bytes": 301,
+        "tls_down_bytes": 222
+      }
+    ]
+  },
+  "h2": {
+    "streams": 3,
+    "tls_connections": 1,
+    "carriers": [
+      {
+        "client_hello_bytes": 290,
+        "sni": "relay.lab.test",
+        "alpn": [
+          "h2"
+        ],
+        "marker_bytes": 64,
+        "marker_visible": false,
+        "duration_ms": 6721.433,
+        "tls_up_bytes": 398631,
+        "tls_down_bytes": 398622
+      }
+    ],
+    "first_echo_ms": [
+      5.669,
+      3.432,
+      3.017
+    ],
+    "idle_ms": 6200.094,
+    "idle_tls_up_bytes": 0,
+    "idle_tls_down_bytes": 0,
+    "post_idle_echo_all_ms": 1.305,
+    "payload_bytes_each_direction": 393216,
+    "echo_mbps": 611.789,
+    "target_connections": 3,
+    "verified_fin": true
+  },
+  "ok": true
+}

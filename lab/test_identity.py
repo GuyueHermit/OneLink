@@ -1,10 +1,14 @@
 """Offline enrollment tests. Pass --bin for an additional live loopback run."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import hashlib
 import io
 import os
 from pathlib import Path
 import secrets
+import socket
+import ssl
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -24,6 +28,21 @@ def command(*args):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_dns_name_policy(self):
+        longest = ".".join(["a" * 63] * 3 + ["b" * 61])
+        self.assertEqual(len(longest), 253)
+        self.assertEqual(identity.server_name("server", longest), longest)
+        self.assertEqual(identity.server_name("server", "1.Web-2.Example.ORG"), "1.web-2.example.org")
+        self.assertEqual(identity.server_name("server", None), "onelink.test")
+        self.assertIsNone(identity.server_name("client", None))
+        for invalid in ["", "localhost", "onelink.test", "x.LOCAL", "x.invalid", "x.localhost", "x.onion",
+                        "x.internal", "x.arpa", "x.example", ".org", "a..org", "a.org.", "127.0.0.1", "::1",
+                        "a.123", "a.0", "a_b.org", "-a.org", "a-.org", "*.a.org", "a.org:443", " a.org",
+                        "a.org ", "a.org,DNS:b.org", "a.org\nkeyUsage=keyCertSign", "a.co\x00m", "K.org",
+                        "a" * 64 + ".org", longest + "b"]:
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                identity.server_name("server", invalid)
+
     def test_skip_unrelated_major_version(self):
         with tempfile.TemporaryDirectory() as work:
             paths = [Path(work) / name for name in ("first", "second")]
@@ -53,13 +72,14 @@ class EnrollmentTests(unittest.TestCase):
         self.addCleanup(prompt.stop)
         self.pin = command("ca", self.ca)
 
-    def issue(self, role):
+    def issue(self, role, *flags):
         folder = self.root / role
         cert = self.root / (role + ".pem")
         csr = command("request", role, folder)
-        digest = command("sign", role, self.ca, folder / "request.csr", cert, "--confirm", csr)
-        self.assertEqual(digest, command("install", role, folder, self.ca / "ca.pem", cert, "--confirm", self.pin))
-        self.assertEqual(digest, command("check", role, folder))
+        digest = command("sign", role, self.ca, folder / "request.csr", cert, "--confirm", csr, *flags)
+        installed = command("install", role, folder, self.ca / "ca.pem", cert, "--confirm", self.pin, *flags)
+        self.assertEqual(digest, installed)
+        self.assertEqual(digest, command("check", role, folder, *flags))
         return digest
 
     def test_enrollment_and_permissions(self):
@@ -81,6 +101,109 @@ class EnrollmentTests(unittest.TestCase):
         other.unlink()
         command("revoke", self.allow, "--confirm", client_id)
         self.assertEqual(list(self.allow.iterdir()), [])
+
+    def test_https_enrollment(self):
+        command("request", "server", self.server)
+        csr, cert = self.server / "request.csr", self.root / "server.pem"
+        # The applicant cannot choose extra subject alternative names.
+        tool = identity.Enrollment(self.root)
+        tool.run("req", "-new", "-key", self.server / "key.pem", "-subj", "/CN=onelink.test",
+                 "-addext", "subjectAltName=DNS:unapproved.example.org", "-out", csr)
+        pin = identity.public(csr, csr=True)[1]
+        sign = ("sign", "server", self.ca, csr, cert, "--confirm", pin)
+        with self.assertRaises(ValueError):
+            command(*sign, "--https-name", "a.org,DNS:b.org")
+        self.assertFalse(cert.exists())
+        dns = "service.example.org"
+        digest = command(*sign, "--https-name", dns.upper())
+        san = tool.run("x509", "-in", cert, "-noout", "-ext", "subjectAltName").strip().splitlines()
+        self.assertEqual(len(san), 2)
+        self.assertEqual(san[1].strip(), b"DNS:service.example.org")
+        self.assertNotIn(b"onelink.test", tool.run("x509", "-in", cert, "-noout", "-subject"))
+        install = ("install", "server", self.server, self.ca / "ca.pem", cert, "--confirm", self.pin)
+        for bad in ((), ("--https-name", "unapproved.example.org")):
+            with self.assertRaises(ValueError):
+                command(*install, *bad)
+        self.assertFalse((self.server / "ca.pem").exists())
+        self.assertEqual(command(*install, "--https-name", dns), digest)
+        self.assertEqual(command("check", "server", self.server, "--https-name", dns.upper()), digest)
+        with self.assertRaises(ValueError):
+            command("check", "server", self.server)
+        client_id = self.issue("client")
+        command("grant", self.server, self.allow, self.pem, "--confirm", client_id)
+        command("revoke", self.allow, "--confirm", client_id)
+
+    def test_no_https_name_for_client(self):
+        csr = command("request", "client", self.client)
+        sign = ("sign", "client", self.ca, self.client / "request.csr", self.pem, "--confirm", csr)
+        install = ("install", "client", self.client, self.ca / "ca.pem", self.pem, "--confirm", self.pin)
+        for args in (sign, install, ("check", "client", self.client)):
+            with self.assertRaisesRegex(ValueError, "only to a server"):
+                command(*args, "--https-name", "service.example.org")
+            command(*args)
+
+    def test_https_mtls_on_loopback(self):
+        # The DNS value is only SNI and a certificate reference. Never resolve it.
+        dns = "service.example.org"
+        server_id = self.issue("server", "--https-name", dns)
+        client_id = self.issue("client")
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        for ctx, folder in ((server, self.server), (client, self.client)):
+            ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+            ctx.verify_mode = ssl.CERT_REQUIRED
+            ctx.load_verify_locations(cafile=folder / "ca.pem")
+            ctx.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+            ctx.set_alpn_protocols(["h2"])
+        server.num_tickets = 0
+        client.hostname_checks_common_name = False
+
+        def accept():
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(5)
+                with server.wrap_socket(conn, server_side=True) as tls:
+                    digest = hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
+                    return tls.version(), tls.selected_alpn_protocol(), digest
+
+        with socket.socket(socket.AF_INET) as listener, ThreadPoolExecutor(1) as pool:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(5)
+            peer = pool.submit(accept)
+            with socket.create_connection(listener.getsockname(), timeout=5) as raw, \
+                    client.wrap_socket(raw, server_hostname=dns) as tls:
+                self.assertEqual(tls.getpeercert()["subjectAltName"], (("DNS", dns),))
+                self.assertEqual(hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest(), server_id)
+                self.assertEqual(peer.result(timeout=6), ("TLSv1.3", "h2", client_id))
+            peer = pool.submit(accept)
+            with socket.create_connection(listener.getsockname(), timeout=5) as raw, \
+                    self.assertRaises(ssl.SSLCertVerificationError):
+                client.wrap_socket(raw, server_hostname="onelink.test").close()
+            with self.assertRaises((ssl.SSLError, ConnectionError)):
+                peer.result(timeout=6)
+
+    def check_wrong_server_name(self, paths, *server_flags):
+        # The lab listener deliberately accepts a mismatched cert so the real
+        # client must reject it before opening even a single backend socket.
+        if not BINARY:
+            self.skipTest("pass --bin to run integration")
+        self.issue("server", *server_flags)
+        digest = self.issue("client")
+        command("grant", self.server, self.allow, self.pem, "--confirm", digest)
+        with contextlib.ExitStack() as cleanup:
+            net = Network(False)
+            cleanup.callback(net.close)
+            lab = Lab(SimpleNamespace(bin=BINARY), self.root, net, cleanup, https="h2" in paths)
+            for path in paths:
+                lab.refused({"case": "wrong_san_" + path}, "client", path)
+            self.assertEqual(lab.echo.connections, 0)
+
+    def test_live_https_identity_rejects_native_client(self):
+        self.check_wrong_server_name(("tcp", "quic"), "--https-name", "service.example.org")
+
+    def test_live_native_identity_rejects_https_client(self):
+        self.check_wrong_server_name(("h2",))
 
     def test_unapproved_request_and_wrong_role(self):
         digest = command("request", "client", self.client)

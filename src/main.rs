@@ -27,7 +27,7 @@ struct Cli {
 enum Command {
     /// Authenticated fixed-loopback relay for a single authorized site.
     PersonalServer(personal::Server),
-    /// Automatic reliable transport to the personal server on a physical interface.
+    /// Explicit HTTPS or native transport on one physical interface.
     PersonalClient(personal::Client),
     /// Short-lived, single-source test responder. No user-selected backend.
     BenchServer(bench::Server),

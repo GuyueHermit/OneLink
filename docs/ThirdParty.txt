@@ -1,4 +1,4 @@
-OneLink v0.6.0-personal.1 | Third-party software
+OneLink v0.7.0-personal.1 | Third-party software
 
 The following Rust dependencies appear in the Windows x86-64 and Linux x86-64 musl
 release dependency trees, including build dependencies. Optional packages for

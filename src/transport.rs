@@ -398,6 +398,14 @@ impl Dialer {
     }
 
     pub fn new(dir: &Path, https: Option<String>) -> Result<Self> {
+        Self::build(dir, https, false)
+    }
+
+    pub fn personal(dir: &Path, https: Option<String>) -> Result<Self> {
+        Self::build(dir, https, true)
+    }
+
+    fn build(dir: &Path, https: Option<String>, personal: bool) -> Result<Self> {
         if let Some(name) = https {
             let (tls, verifier) = client_tls(dir, b"h2")?;
             return Ok(Self {
@@ -408,7 +416,11 @@ impl Dialer {
                 trust: Trust::Server(verifier, ServerName::try_from(name.clone())?),
                 https: Some(Https {
                     name,
-                    pool: crate::https::Pool::default(),
+                    pool: if personal {
+                        crate::https::Pool::personal()
+                    } else {
+                        crate::https::Pool::default()
+                    },
                 }),
             });
         }
@@ -527,12 +539,28 @@ fn start_setup(
 }
 
 type ClientVerifier = Arc<dyn ClientCertVerifier>;
-fn server_tls(dir: &Path, alpn: &[u8]) -> Result<(Arc<ServerConfig>, ClientVerifier)> {
+fn server_tls(
+    dir: &Path,
+    alpn: &[u8],
+    local_name: Option<&str>,
+) -> Result<(Arc<ServerConfig>, ClientVerifier)> {
     let id = Identity::load(dir)?;
     let provider = provider();
-    let verifier =
-        WebPkiClientVerifier::builder_with_provider(Arc::new(id.roots), provider.clone())
-            .build()?;
+    let roots = Arc::new(id.roots);
+    // A personal service must not open a listener with the wrong deployment
+    // identity. Verify the very same chain that will be used in the handshake.
+    if let Some(name) = local_name {
+        let verifier =
+            WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone()).build()?;
+        verifier.verify_server_cert(
+            &id.chain[0],
+            &id.chain[1..],
+            &ServerName::try_from(name)?,
+            &[],
+            UnixTime::now(),
+        )?;
+    }
+    let verifier = WebPkiClientVerifier::builder_with_provider(roots, provider.clone()).build()?;
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&TLS13])?
         .with_client_cert_verifier(verifier.clone())
@@ -545,7 +573,7 @@ fn server_tls(dir: &Path, alpn: &[u8]) -> Result<(Arc<ServerConfig>, ClientVerif
 }
 
 pub(crate) fn datagram_server(dir: &Path, addr: SocketAddr) -> Result<(Endpoint, Trust)> {
-    let (tls, verifier) = server_tls(dir, DATAGRAM_ALPN)?;
+    let (tls, verifier) = server_tls(dir, DATAGRAM_ALPN, None)?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     config.transport_config(transport(true, true));
     config.migration(false);
@@ -561,7 +589,7 @@ pub async fn listen(
     peer_ip: Option<Ipv4Addr>,
 ) -> Result<()> {
     if let Some(name) = https_name {
-        let (tls, verifier) = server_tls(dir, b"h2")?;
+        let (tls, verifier) = server_tls(dir, b"h2", peer_ip.map(|_| name.as_str()))?;
         let acceptor = TlsAcceptor::from(tls);
         let listener = TcpListener::bind(addr).await?;
         let slots = Arc::new(Semaphore::new(MAX_HANDSHAKES));
@@ -609,11 +637,20 @@ pub async fn listen(
                 let peer = Trust::Client(verifier).peer(chain)?;
                 ensure!(allow.admit(&peer.leaf).await, "device not allowed");
                 let carrier = carriers.try_acquire_owned()?;
-                crate::https::accept(stream, peer, name, allow, admissions, carrier).await
+                crate::https::accept(
+                    stream,
+                    peer,
+                    name,
+                    allow,
+                    admissions,
+                    carrier,
+                    peer_ip.map(|_| addr.port()),
+                )
+                .await
             });
         }
     }
-    let (tls, verifier) = server_tls(dir, ALPN)?;
+    let (tls, verifier) = server_tls(dir, ALPN, peer_ip.map(|_| NAME))?;
     let acceptor = TlsAcceptor::from(tls.clone());
     let mut quic = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     quic.transport_config(transport(true, false));

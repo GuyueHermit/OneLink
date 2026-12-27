@@ -19,21 +19,28 @@ ROOT = Path(__file__).resolve().parent.parent
 N = 192
 
 
-def prepare(dest):
+def prepare(dest, service=False):
     for name in ("Cargo.toml", "Cargo.lock"):
         shutil.copyfile(ROOT / name, dest / name)
     shutil.copytree(ROOT / "src", dest / "src")
     # Freeze only the *first* path choice, independent of scheduling or
     # sampling. Mode::Auto and every dial/recovery code path remain intact.
-    client = dest / "src/client.rs"
-    before = client.read_text(encoding="utf-8")
-    selector = "Mode::Auto => cfg.auto(cfg.profile),"
-    if before.count(selector) != 1:
-        raise RuntimeError("Review the initial path selector in src/client.rs.")
-    force_quic = "Mode::Auto => { let _ = cfg.auto(cfg.profile); PathKind::Quic },"
-    client.write_text(before.replace(selector, force_quic), encoding="utf-8")
+    if not service:
+        client = dest / "src/client.rs"
+        before = client.read_text(encoding="utf-8")
+        selector = "Mode::Auto => cfg.auto(cfg.profile),"
+        if before.count(selector) != 1:
+            raise RuntimeError("Review the initial path selector in src/client.rs.")
+        force_quic = "Mode::Auto => { let _ = cfg.auto(cfg.profile); PathKind::Quic },"
+        client.write_text(before.replace(selector, force_quic), encoding="utf-8")
     with (dest / "src/main.rs").open("ab") as f:
-        f.write(b"\n" + (ROOT / "lab/burst.rs").read_bytes())
+        fixture = (ROOT / "lab/burst.rs").read_bytes().rstrip()
+        if service:
+            marker = b"// Personal service fixture"
+            if fixture.count(marker) != 1:
+                raise RuntimeError("Review the loopback fixture.")
+            fixture = fixture.replace(marker, (ROOT / "lab/service.rs").read_bytes())
+        f.write(b"\n" + fixture + b"\n")
     inputs = [dest / "Cargo.toml", dest / "Cargo.lock", *sorted((dest / "src").rglob("*.rs"))]
     digest = hashlib.sha256()
     for p in inputs:

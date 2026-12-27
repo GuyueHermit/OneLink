@@ -18,11 +18,26 @@ from pki import openssl
 
 SUBJECT = {"server": "onelink.test", "client": "OneLink client"}
 LIMIT = 32 * 1024
+RESERVED_TLDS = {"test", "local", "invalid", "localhost", "onion", "internal", "arpa", "example"}
 
 
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def server_name(role, https_name):
+    """Only the signer supplies the DNS identity. Never use a requested CSR extension."""
+    if https_name is None:
+        return SUBJECT["server"] if role == "server" else None
+    require(role == "server", "--https-name applies only to a server identity")
+    require(https_name.isascii() and len(https_name) <= 253, "expected an ASCII DNS name")
+    name = https_name.lower()
+    labels = name.split(".")
+    require(len(labels) >= 2 and not labels[-1].isdigit() and labels[-1] not in RESERVED_TLDS
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels),
+            "expected a DNS name under your control, without a port, wildcard or trailing dot")
+    return name
 
 
 def metadata(path, *, directory=False, key=False):
@@ -135,8 +150,21 @@ class Enrollment:
         require(hashlib.sha256(parsed.read_bytes()).hexdigest() == digest, "noncanonical input")
         return copy, digest
 
-    def verify(self, role, ca, leaf, key=None):
-        opts = ("-verify_hostname", SUBJECT[role]) if role == "server" else ()
+    def verify(self, role, ca, leaf, key=None, *, https_name=None, installed_server=False):
+        opts = ()
+        if role == "server":
+            # OpenSSL hostname verification alone can also match wildcards, a CN or one of
+            # many names. Require the exact single SAN issued by this enrollment tool.
+            san = self.run("x509", "-in", leaf, "-noout", "-ext", "subjectAltName").strip().splitlines()
+            require(len(san) == 2 and san[1].strip().startswith(b"DNS:"), "expected one server DNS SAN")
+            actual = san[1].strip()[4:].decode("ascii")
+            # Grant revalidates an already installed local identity, not a remote request.
+            if installed_server and actual != SUBJECT["server"]:
+                https_name = actual
+            require(actual == server_name(role, https_name), "unexpected server DNS name")
+            opts = ("-verify_hostname", actual)
+        else:
+            require(https_name is None, "--https-name applies only to a server identity")
         self.run("verify", "-trusted", ca, "-x509_strict", "-check_ss_sig", "-auth_level", "2",
                  "-verify_depth", "0", "-purpose", "ssl" + role, *opts, leaf)
         purpose = self.run("x509", "-in", leaf, "-noout", "-ext", "extendedKeyUsage")
@@ -155,6 +183,7 @@ class Enrollment:
 
     def sign(self, args):
         require(1 <= args.days <= 90, "leaf lifetime must be 1 to 90 days")
+        dns = server_name(args.role, args.https_name)
         trusted_parent(args.ca_dir)
         metadata(args.ca_dir, directory=True)
         key = args.ca_dir / "key.pem"
@@ -173,16 +202,18 @@ class Enrollment:
         details = self.run("pkey", "-pubin", "-pubcheck", "-text_pub", "-noout", stdin=pub)
         require(b"ASN1 OID: prime256v1" in details, "expected a P-256 enrollment request")
         ext = self.work / "leaf.cnf"
-        names = "subjectAltName=DNS:onelink.test\n" if args.role == "server" else ""
+        names = f"subjectAltName=DNS:{dns}\n" if dns else ""
         ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
                        f"extendedKeyUsage={args.role}Auth\n{names}"
                        "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n", encoding="ascii")
         # Sign only the selected role. In particular, no extensions come from the CSR.
         leaf = self.work / "issued.pem"
+        # The legacy CSR subject identifies the role. Do not carry its test name into HTTPS.
+        subject = ("-subj", "/OU=server") if args.https_name is not None else ()
         self.run("x509", "-req", "-in", req, "-CA", ca, "-CAkey", key, "-passin", "stdin",
-                 "-copy_extensions", "none", "-extfile", ext, "-sha256", "-days", str(args.days),
+                 "-copy_extensions", "none", *subject, "-extfile", ext, "-sha256", "-days", str(args.days),
                  "-set_serial", str(secrets.randbits(159) or 1), "-out", leaf, stdin=password())
-        self.verify(args.role, ca, leaf)
+        self.verify(args.role, ca, leaf, https_name=args.https_name)
         output(args.out, leaf.read_bytes())
         return public(leaf)[1]
 
@@ -196,7 +227,7 @@ class Enrollment:
         if installing:
             match(root_id, args.confirm)
         leaf, digest = self.snapshot(args.cert if installing else cert, "cert.pem")
-        self.verify(args.role, ca, leaf, args.directory / "key.pem")
+        self.verify(args.role, ca, leaf, args.directory / "key.pem", https_name=args.https_name)
         if installing:
             require(not os.path.lexists(root) and not os.path.lexists(cert), "identity already installed")
             output(root, ca.read_bytes())
@@ -212,7 +243,7 @@ class Enrollment:
             metadata(args.server_dir, directory=True)
             ca, _ = self.snapshot(args.server_dir / "ca.pem", "root.pem")
             server, _ = self.snapshot(args.server_dir / "cert.pem", "server.pem")
-            self.verify("server", ca, server, args.server_dir / "key.pem")
+            self.verify("server", ca, server, args.server_dir / "key.pem", installed_server=True)
             leaf, digest = self.snapshot(args.cert, "client.pem")
             match(digest, args.confirm)
             self.verify("client", ca, leaf)
@@ -259,6 +290,8 @@ def cli(argv=None):
                 sub.add_argument(field, type=lambda x: Path(x).absolute())
         if name == "sign":
             sub.add_argument("--days", type=int, default=30)
+        if name in ("sign", "install", "check"):
+            sub.add_argument("--https-name", help="server only: DNS name you control for personal HTTPS")
         if name in ("sign", "install", "grant", "revoke"):
             sub.add_argument("--confirm", type=fingerprint, required=True,
                              help="SHA-256 of CSR (sign), root certificate (install) or client leaf (grant/revoke)")

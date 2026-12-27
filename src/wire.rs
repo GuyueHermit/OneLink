@@ -728,10 +728,12 @@ async fn relay_active(
         }
         last_base = state.tx.base;
         outstanding = pending;
-        // HTTP/2 connections send no periodic application data. Retire a
-        // completely inactive socket instead of reconnecting it forever.
+        // Personal H2 monitors the shared connection with PING. Do not
+        // expire healthy quiet streams, or emit per-stream keepalives.
+        // Lab H2 retains its bounded 120 s idle lifetime.
         let writing = flushing || pos < out.len();
         let idle = https && !pending && !writing && state.tx.queue.is_empty();
+        let managed_idle = idle && matches!(profile, Profile::Browser) && state.partial.is_none();
         let mut stall = if idle {
             last_seen.max(last_sent) + Duration::from_secs(120)
         } else if https {
@@ -808,7 +810,7 @@ async fn relay_active(
           if !matches!(n,Ok(v) if v>0){lost=true;}
          }
          _=std::future::ready(()), if complete_pending=>{}
-         _=tokio::time::sleep_until(wake)=>{
+         _=tokio::time::sleep_until(wake), if !managed_idle=>{
             if Instant::now()>=stall {
                 ensure!(!idle, "idle HTTP/2 session expired");
                 return inbox.handover(state, &mut local_tx, Event::Lost).await;

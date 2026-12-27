@@ -14,10 +14,11 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ("README.md SECURITY.md TESTING.md CHANGELOG.md THIRD-PARTY-NOTICES.txt "
         "docs/Protocol.md docs/Usage.md docs/ThirdParty.txt docs/Identity.md docs/Soak.md "
-        "docs/Burst.md docs/Measure.md docs/results/burst-0.5.2.json docs/results/burst-0.6.0.json "
+        "docs/Burst.md docs/Measure.md docs/Privacy.md docs/results/service-0.7.0.json "
+        "docs/results/privacy-0.7.0.json docs/results/burst-0.5.2.json docs/results/burst-0.6.0.json "
         "docs/results/selection-old.json docs/results/selection-new.json docs/results/measure-loopback.json").split()
 LAB = ("access datagrams expiry h2lab h2load hardening hybaseline identity jitter live "
-       "measure pki quick receive_only recovery run selection soak test_identity webcheck").split()
+       "measure pki privacy quick receive_only recovery run selection soak test_identity webcheck").split()
 
 
 def checked(binary, version):
@@ -61,7 +62,7 @@ def run():
                 # Source-only references must still open from binary archives.
                 url = f"https://github.com/GuyueHermit/OneLink/blob/v{version}/"
                 text = src.read_text(encoding="utf-8")
-                for path in ("src/", "lab/browser.py", "lab/burst.py", "lab/burst.rs"):
+                for path in ("src/", "lab/service.py", "lab/service.rs", "lab/browser.py", "lab/burst.py", "lab/burst.rs"):
                     text = text.replace("](../"+path, "]("+url+path)
                 dst.write_text(text, encoding="utf-8")
             else:

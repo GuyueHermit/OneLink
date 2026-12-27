@@ -33,7 +33,7 @@ def openssl():
     raise RuntimeError("OpenSSL 3 is required. Check the installation and executable PATH.")
 
 
-def issue(root, *, days=2):
+def issue(root, *, days=2, service=False):
     """Create in an empty, private temporary directory. Never use for deployment."""
     if type(days) is not int or not 1 <= days <= 10:
         raise ValueError("expected 1–10 days for disposable lab identities")
@@ -66,6 +66,8 @@ def issue(root, *, days=2):
         role = "serverAuth" if name == "server" else "clientAuth"
         subject = "onelink.test" if name == "server" else name + ".lab.test"
         san = subject + (",DNS:relay.lab.test" if name=="server" else "")
+        if service and name == "server":
+            subject = san = "service.example.org"
         ext = ("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
                f"extendedKeyUsage={role}\nsubjectAltName=DNS:{san}\n"
                "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
