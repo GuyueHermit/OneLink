@@ -8,14 +8,23 @@ permissions:
   contents: read
 concurrency:
   group: verify-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  RUSTUP_TOOLCHAIN: 1.101.0
+  PYTHONUTF8: '1'
 
 jobs:
   verify:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            bin: target/x86_64-unknown-linux-musl/release/onelink
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            bin: target/x86_64-pc-windows-msvc/release/onelink.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -25,11 +34,108 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
-      - run: cargo +1.101.0 fmt --check
-      - run: cargo +1.101.0 clippy --locked --release --all-targets -- -D warnings
-      - run: cargo +1.101.0 test --release --locked
-      - run: cargo +1.101.0 build --release --locked
-      - run: python -B lab/quick.py
-      - name: Loopback integration
-        run: python -B lab/run.py --bin target/release/onelink${{ runner.os == 'Windows' && '.exe' || '' }} --out trial/integration
+      - run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt --target ${{ matrix.target }}
+      - name: Linux static toolchain
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v musl-gcc; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends musl-tools
+          fi
+      - name: Windows process monitoring
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r tools/requirements-windows.txt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --release --target ${{ matrix.target }} --all-targets -- -D warnings
+      - run: cargo test --release --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: python -B lab/run.py --bin ${{ matrix.bin }} --out trial/integration
+      - run: python -B lab/hardening.py --bin ${{ matrix.bin }} --out trial/hardening.json
+      - run: python -B lab/test_identity.py --bin ${{ matrix.bin }}
+      - run: python -B lab/selection.py --bin ${{ matrix.bin }} --out trial/selection.json
+      - run: python -B lab/soak.py --seconds 60 --max-growth-mib 64 --bin ${{ matrix.bin }} --out trial/soak
+      - name: Test the extracted release before upload
+        run: python -B tools/package.py --bin ${{ matrix.bin }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.os }}
+          path: dist/OneLink-*
+          if-no-files-found: error
+          retention-days: 10
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checks-${{ matrix.os }}
+          path: |
+            trial/integration/lab.json
+            trial/hardening.json
+            trial/selection.json
+            trial/soak/summary.json
+          if-no-files-found: error
+          retention-days: 14
+
+  concurrent:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - name: Admission and simultaneous recovery
+        run: |
+          ulimit -n 4096
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/isolated"
+          python -B lab/browser.py
+          python -B lab/burst.py --out trial/burst.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: burst
+          path: trial/burst.json
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'GuyueHermit/OneLink' &&
+      github.event.head_commit.message == 'Release OneLink v0.6.0-personal.1'
+    needs: [verify, concurrent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Check exact artifacts and source revision
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(find . -type f | wc -l)" -eq 2
+          sha256sum OneLink-v0.6.0-personal.1-linux-x86_64-musl.tar.gz OneLink-v0.6.0-personal.1-windows-x86_64.zip > SHA256SUMS.txt
+          gh api "repos/$GITHUB_REPOSITORY/contents/docs/Release.md?ref=$GITHUB_SHA" --jq .content | base64 --decode > ../notes.md
+          test -s ../notes.md
+      - name: Attest both archives and checksums
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+          create-storage-record: false
+      - name: Publish immutable build inputs as a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.6.0-personal.1 dist/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "OneLink v0.6.0-personal.1" --prerelease --latest=false --notes-file notes.md

@@ -2,7 +2,21 @@
 
 [返回首页](README.md) · [运行模式](docs/Usage.md)
 
-## v0.5.2-personal.2 的验证结果
+## v0.6.0-personal.1
+
+[自动检查](https://github.com/GuyueHermit/OneLink/actions/workflows/verify.yml)分别构建 Windows x86-64 MSVC 和 Linux x86-64 musl，检查 Rust 格式、Clippy、单元测试、回环集成、设备与身份、连续选路和短时间运行。打包后重新解压再运行演示。独立的 Linux 任务验证 192 路接入、回收和并发恢复。CI 的一分钟检查与单进程连续 24 小时测试分开报告。
+
+| 试验 | 方法与记录 |
+| --- | --- |
+| 同进程连续连接 | UDP 始终无回应，顺序打开五条短连接，重复三次。第二条的首个回声时间中位数由 659.1 ms 降至 6.8 ms。[旧版](docs/results/selection-old.json) · [新版](docs/results/selection-new.json) |
+| 同时断路 | [192 路与 80、120、180 ms 三档延迟](docs/Burst.md) |
+| 临时证书与授权 | [离线工具及核验流程](docs/Identity.md) |
+| 吞吐与回声 | [双端测试说明](docs/Measure.md) · [本机回环样本](docs/results/measure-loopback.json) |
+| 长测 | [持续采样与判定标准](docs/Soak.md) |
+
+本次公开的原始记录来自 Linux 受控实验。模拟延迟、主动切换和真实网络中断必须分开解读。测速与选路对照使用本地构建的 Linux musl 二进制，摘要随各记录保存。GitHub 工作流另行从源码构建发布包，二进制摘要可能不同。当前没有公网或连续 24 小时通过的结论。
+
+## v0.5.2-personal.2 的历史结果
 
 以下统计针对发布构建。两个平台有大量相同用例，表中的数字按平台分别计数。
 
@@ -46,6 +60,17 @@ python3 -B lab/hardening.py --bin target/release/onelink --out trial/hardening.j
 
 在发布压缩包中直接运行时，可将可执行文件路径替换成 `bin/windows-x86_64/onelink.exe` 或 `bin/linux-x86_64/onelink`。仅从源代码构建时才需要 Rust。自定义 Cargo 目标目录时，可在运行快速演示时传入 `--bin`。
 
+## 复测新版功能
+
+以下以 Linux 发布构建为例。Windows 将 `python3` 换成 `python`，并给可执行文件名加上 `.exe`。使用新建输出目录，避免覆盖原始测量结果。
+
+~~~sh
+python3 -B lab/selection.py --bin target/release/onelink --out trial/selection.json
+python3 -B lab/test_identity.py --bin target/release/onelink
+python3 -B lab/soak.py --bin target/release/onelink --seconds 60 --out trial/soak
+python3 -B lab/measure.py --bin target/release/onelink --rounds 3 --out trial/measure.json
+~~~
+
 ## 如何复测并发
 
 在源码仓库根目录运行以下命令。脚本使用临时目录构建独立测试程序，附加的模拟通路只存在于临时测试中，不会修改工作树或访问真实服务器。
@@ -66,6 +91,13 @@ ONELINK_ISOLATED=1 python3 -B lab/run.py --vm --bin target/release/onelink --out
 
 运行目录有可选的第三方基准程序时，额外用例数会不同。公开发行包不包含这些程序。额外的证书有效期和 HTTP/2 互通脚本分别需要 `cryptography` 和 `h2`。
 
+<a id="verify"></a>
 ## 校验下载
 
-从同一预发布页面下载 `SHA256SUMS.txt`，对照对应的文件名。在 Windows 使用 `Get-FileHash -Algorithm SHA256 文件名`，在 Linux 使用 `sha256sum 文件名`。摘要用于检查文件是否与发布内容一致。本次二进制和清单未提供独立数字签名。
+从同一预发布页面下载 `SHA256SUMS.txt`，对照对应的文件名。在 Windows 使用 `Get-FileHash -Algorithm SHA256 文件名`，在 Linux 使用 `sha256sum 文件名`。摘要用于检查文件是否与发布内容一致。v0.6.0-personal.1 的发布流程还对两个压缩包和校验清单生成 GitHub 构建来源证明。使用支持 attestation 的 GitHub CLI，在解压前运行以下命令。把 `ARCHIVE` 换成实际下载文件名。
+
+~~~sh
+gh attestation verify ARCHIVE --repo GuyueHermit/OneLink --signer-workflow GuyueHermit/OneLink/.github/workflows/verify.yml
+~~~
+
+预期来源是上述工作流和本次发布提交。无法核实时先停止运行并检查下载来源。构建来源证明不能替代源码审计。

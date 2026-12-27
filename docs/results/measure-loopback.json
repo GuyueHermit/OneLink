@@ -1,0 +1,240 @@
+{
+  "schema": 1,
+  "network": "loopback",
+  "platform": "Linux",
+  "profile": "balanced",
+  "binary_sha256": "e3ae6247eea95885897743454297af136769c6d035d57e040335c9a7c1aca15f",
+  "rounds": 3,
+  "warmup_mib": 1,
+  "measured_mib": 4,
+  "planned_bulk_mib": 60,
+  "deadline_s": 150,
+  "switch_kind": "requested",
+  "outage_tested": false,
+  "trials": [
+    {
+      "mode": "quic",
+      "exercise": "download",
+      "seconds": 0.091205,
+      "path_sequence": [
+        "quic"
+      ],
+      "setup_ms": [
+        4.999
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 367.902
+    },
+    {
+      "mode": "quic",
+      "exercise": "upload",
+      "seconds": 0.093334,
+      "path_sequence": [
+        "quic"
+      ],
+      "setup_ms": [
+        3.629
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 359.509
+    },
+    {
+      "mode": "tcp",
+      "exercise": "download",
+      "seconds": 0.021096,
+      "path_sequence": [
+        "tcp"
+      ],
+      "setup_ms": [
+        6.547
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 1590.528
+    },
+    {
+      "mode": "tcp",
+      "exercise": "upload",
+      "seconds": 0.037588,
+      "path_sequence": [
+        "tcp"
+      ],
+      "setup_ms": [
+        5.964
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 892.684
+    },
+    {
+      "mode": "tcp",
+      "exercise": "download",
+      "seconds": 0.023851,
+      "path_sequence": [
+        "tcp"
+      ],
+      "setup_ms": [
+        3.508
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 1406.84
+    },
+    {
+      "mode": "tcp",
+      "exercise": "upload",
+      "seconds": 0.023122,
+      "path_sequence": [
+        "tcp"
+      ],
+      "setup_ms": [
+        4.819
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 1451.214
+    },
+    {
+      "mode": "quic",
+      "exercise": "download",
+      "seconds": 0.097821,
+      "path_sequence": [
+        "quic"
+      ],
+      "setup_ms": [
+        4.512
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 343.018
+    },
+    {
+      "mode": "quic",
+      "exercise": "upload",
+      "seconds": 0.05755,
+      "path_sequence": [
+        "quic"
+      ],
+      "setup_ms": [
+        6.362
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 583.048
+    },
+    {
+      "mode": "quic",
+      "exercise": "download",
+      "seconds": 0.068197,
+      "path_sequence": [
+        "quic"
+      ],
+      "setup_ms": [
+        3.848
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 492.022
+    },
+    {
+      "mode": "quic",
+      "exercise": "upload",
+      "seconds": 0.076693,
+      "path_sequence": [
+        "quic"
+      ],
+      "setup_ms": [
+        4.168
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 437.516
+    },
+    {
+      "mode": "tcp",
+      "exercise": "download",
+      "seconds": 0.024111,
+      "path_sequence": [
+        "tcp"
+      ],
+      "setup_ms": [
+        4.858
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 1391.653
+    },
+    {
+      "mode": "tcp",
+      "exercise": "upload",
+      "seconds": 0.019436,
+      "path_sequence": [
+        "tcp"
+      ],
+      "setup_ms": [
+        3.639
+      ],
+      "measured_bytes": 4194304,
+      "mbps": 1726.447
+    },
+    {
+      "mode": "quic",
+      "exercise": "ping",
+      "seconds": 7.537,
+      "path_sequence": [
+        "quic"
+      ],
+      "setup_ms": [
+        4.176
+      ],
+      "verified": 16,
+      "samples": 15,
+      "p50_us": 502,
+      "p95_us": 8664,
+      "max_us": 8664,
+      "requested_switches": 0
+    },
+    {
+      "mode": "tcp",
+      "exercise": "ping",
+      "seconds": 7.524,
+      "path_sequence": [
+        "tcp"
+      ],
+      "setup_ms": [
+        4.907
+      ],
+      "verified": 16,
+      "samples": 15,
+      "p50_us": 264,
+      "p95_us": 435,
+      "max_us": 435,
+      "requested_switches": 0
+    },
+    {
+      "mode": "auto",
+      "exercise": "switch",
+      "seconds": 9.545,
+      "path_sequence": [
+        "quic",
+        "tcp",
+        "quic"
+      ],
+      "setup_ms": [
+        4.437,
+        3.734,
+        4.444
+      ],
+      "verified": 20,
+      "samples": 19,
+      "p50_us": 446,
+      "p95_us": 4976,
+      "max_us": 4976,
+      "requested_switches": 2
+    }
+  ],
+  "ok": true,
+  "stage": "done",
+  "duration_s": 25.535,
+  "median_mbps": {
+    "quic": {
+      "download": 367.902,
+      "upload": 437.516
+    },
+    "tcp": {
+      "download": 1406.84,
+      "upload": 1451.214
+    }
+  }
+}

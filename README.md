@@ -4,9 +4,21 @@
 
 例如，一次文件传输正在通过 QUIC 进行，途中 UDP 变得不可用。OneLink 可以尝试改走加密的 TCP，重新验证两端身份，再从对方确认的位置继续发送。只要两端进程和原来的应用连接还在，应用就有机会继续传输。
 
-[下载 Windows 或 Linux 预发布版](https://github.com/GuyueHermit/OneLink/releases/tag/v0.5.2-personal.2) · [运行模式](docs/Usage.md) · [协议原理](docs/Protocol.md) · [测试与复现](TESTING.md)
+[下载 Windows 或 Linux 预发布版](https://github.com/GuyueHermit/OneLink/releases/tag/v0.6.0-personal.1) · [运行模式](docs/Usage.md) · [协议原理](docs/Protocol.md) · [测试与复现](TESTING.md)
 
-> 当前版本为 `v0.5.2-personal.2`，供自有设备之间的实验使用。尚未经过独立安全审计。程序重启、断网时间过长、目标服务关闭连接，都可能使恢复失败。
+> 当前版本为 `v0.6.0-personal.1`，供自有设备之间的实验使用。尚未经过独立安全审计。程序重启、断网时间过长、目标服务关闭连接，都可能使恢复失败。
+
+## 新版实测
+
+同一客户端的 192 条 QUIC 会话同时失去 UDP，随后通过 TCP 恢复。模拟 180 ms 往返延迟，三轮共 576 条会话，旧版完整恢复 336 条，新版完整恢复 576 条。新版从断路到收齐回声的第 95 百分位耗时为 5.01 秒。这是受控回环测试，包含故障检测、排队和恢复，不能预测公网表现。[方法与原始数据](docs/Burst.md)
+
+| 场景 | 运行环境与前提 |
+| --- | --- |
+| 本机演示 | Windows 或 Linux x86-64，Python 3.11+ 和 OpenSSL 3 |
+| 私网固定服务 | 两端受同一管理者控制，后端在服务端回环地址监听 |
+| 个人模式 | Windows 或 Linux，客户端指定网卡，服务端可直接绑定公网 IPv4，客户端出口 IPv4 需要预先授权 |
+
+两端部署前请阅读[离线身份管理](docs/Identity.md)。设备私钥在各自设备生成，离线签发机只需要证书请求。下载包的来源核验方法见[测试指南](TESTING.md#verify)。
 
 ## 第一次使用
 
@@ -61,4 +73,4 @@ OneLink 负责在两端之间传送字节。如果后端提供的是 SOCKS5，�
 - 个人模式限定客户端出口 IPv4。公网来源改变时，需要由管理员重新核对授权。它不会自动修改网卡、路由或系统代理。
 - 双向证书认证用于验证身份。加密连接仍会产生可观察的地址、时序和流量大小。不要用实验结果推断长期可用性或匿名性。
 
-[版本记录](CHANGELOG.md) · [安全说明](SECURITY.md) · [第三方依赖](docs/ThirdParty.txt)
+[链路测量](docs/Measure.md) · [连续运行](docs/Soak.md) · [版本记录](CHANGELOG.md) · [安全说明](SECURITY.md) · [第三方依赖](docs/ThirdParty.txt)

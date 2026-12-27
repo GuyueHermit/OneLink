@@ -1,0 +1,95 @@
+{
+  "binary_sha256": "43ad3905ffbb286e0f10cff2d780f982bd383a057f47cb83f01a0efb08ae9cce",
+  "network": "loopback",
+  "baseline": true,
+  "runs": [
+    {
+      "mode": "auto",
+      "first_echo_ms": [
+        656.479,
+        656.473,
+        6.776,
+        4.327,
+        6.549
+      ],
+      "fallback_count": 2,
+      "setup_ms": [
+        655.767,
+        654.685,
+        4.166,
+        3.489,
+        4.885
+      ],
+      "queue_ms": [],
+      "total_ms": []
+    },
+    {
+      "mode": "auto",
+      "first_echo_ms": [
+        656.12,
+        659.081,
+        5.174,
+        5.068,
+        4.57
+      ],
+      "fallback_count": 2,
+      "setup_ms": [
+        655.419,
+        658.525,
+        3.918,
+        4.296,
+        3.995
+      ],
+      "queue_ms": [],
+      "total_ms": []
+    },
+    {
+      "mode": "auto",
+      "first_echo_ms": [
+        657.029,
+        659.183,
+        8.566,
+        3.905,
+        4.483
+      ],
+      "fallback_count": 2,
+      "setup_ms": [
+        656.329,
+        656.392,
+        7.897,
+        3.433,
+        3.813
+      ],
+      "queue_ms": [],
+      "total_ms": []
+    },
+    {
+      "mode": "tcp",
+      "first_echo_ms": [
+        4.513,
+        6.703,
+        4.644,
+        6.618,
+        4.337
+      ],
+      "fallback_count": 0,
+      "setup_ms": [
+        3.742,
+        6.13,
+        3.964,
+        5.859,
+        3.75
+      ],
+      "queue_ms": [],
+      "total_ms": []
+    }
+  ],
+  "backend_connections": 20,
+  "median_auto_ms": [
+    656.479,
+    659.081,
+    6.776,
+    4.327,
+    4.57
+  ]
+}
