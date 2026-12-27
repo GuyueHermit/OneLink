@@ -55,6 +55,9 @@ pub enum PathKind {
 
 pub struct Link {
     pub rtt: Option<Duration>,
+    // A handle to the current authenticated client connection only. Keep it
+    // on the transient Link so counters never carry over to another epoch.
+    pub quic_feedback: Option<Connection>,
     pub reader: Box<dyn AsyncRead + Unpin + Send>,
     pub writer: Box<dyn AsyncWrite + Unpin + Send>,
     pub peer: Vec<u8>,
@@ -159,6 +162,7 @@ fn tcp_link<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream: S, peer:
         peer: peer.leaf,
         verify: peer.verify,
         rtt: None,
+        quic_feedback: None,
         kind: PathKind::Tcp,
     }
 }
@@ -268,6 +272,7 @@ async fn quic_link(endpoint: Endpoint, conn: Connection, trust: Trust) -> Result
         conn.open_bi().await?
     };
     let rtt = conn.rtt();
+    let quic_feedback = (!server).then(|| conn.clone());
     let guard = Arc::new((endpoint, conn));
     Ok(Link {
         reader: Box::new(QuicHalf {
@@ -281,6 +286,7 @@ async fn quic_link(endpoint: Endpoint, conn: Connection, trust: Trust) -> Result
         peer: peer.leaf,
         verify: peer.verify,
         rtt: Some(rtt),
+        quic_feedback,
         kind: PathKind::Quic,
     })
 }

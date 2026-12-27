@@ -204,6 +204,7 @@ fn link(rx: RecvStream, tx: SendStream<Bytes>, peer: &Peer, lease: Lease) -> Lin
         reader: Box::new(reader),
         writer: Box::new(writer),
         rtt: None,
+        quic_feedback: None,
         kind: PathKind::H2,
         peer: peer.leaf.clone(),
         verify: peer.verify.clone(),

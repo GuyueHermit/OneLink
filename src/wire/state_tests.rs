@@ -26,6 +26,7 @@ fn carrier(stream: DuplexStream) -> Link {
         reader: Box::new(rx),
         writer: Box::new(tx),
         rtt: None,
+        quic_feedback: None,
         kind: PathKind::H2,
         peer: vec![1],
         verify: std::sync::Arc::new(|| Ok(())),

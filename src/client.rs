@@ -1,3 +1,5 @@
+mod quality;
+mod status;
 use crate::{
     transport::{Dialer, Link, PathKind},
     wire::{self, Control, Event, Profile, State},
@@ -22,6 +24,7 @@ struct Sample {
     rate: f64,
     failures: u32,
     seen: bool,
+    recent: quality::Recent,
 }
 impl Sample {
     fn score(self, profile: Profile) -> f64 {
@@ -43,6 +46,7 @@ impl Sample {
     }
     fn finish(&mut self, bytes: u64, elapsed: Duration, failed: bool) {
         if failed {
+            self.recent.failed();
             self.failures = (self.failures + 1).min(8)
         }
         if bytes >= 256 * 1024 {
@@ -70,6 +74,9 @@ impl History {
     }
     fn choose(&mut self, profile: Profile) -> PathKind {
         self.sessions = self.sessions.wrapping_add(1);
+        if let Some(kind) = self.live_choice(profile, Instant::now()) {
+            return kind;
+        }
         let [q, t, _] = self.paths;
         let best =
             if q.failures > 0 && !t.seen || t.seen && t.score(profile) + 5. < q.score(profile) {
@@ -77,7 +84,12 @@ impl History {
             } else {
                 PathKind::Quic
             };
-        if self.sessions == 2 && q.seen && !t.seen
+        // Parallel starts are common in a browser. The second request may
+        // arrive before the first QUIC handshake finishes. It can still use
+        // TCP without duplicating a request or opening a probe connection.
+        if self.sessions == 2
+            && !t.seen
+            && (q.seen || matches!(profile, Profile::Browser | Profile::Balanced))
             || self.sessions.is_multiple_of(16) && best == PathKind::Quic
         {
             PathKind::Tcp
@@ -94,6 +106,7 @@ struct Settings {
     mode: Mode,
     profile: Profile,
     history: Mutex<History>,
+    activity: status::Activity,
 }
 impl Settings {
     fn auto(&self, profile: Profile) -> PathKind {
@@ -220,6 +233,7 @@ pub(crate) async fn measurement(
             mode,
             profile: Profile::Balanced,
             history: Mutex::default(),
+            activity: status::Activity::default(),
         }),
         forced,
     )
@@ -232,6 +246,7 @@ async fn session(
     mut forced: watch::Receiver<Option<PathKind>>,
 ) -> Result<()> {
     let mut losses = Losses::default();
+    let mut live = cfg.activity.session();
     let mut id = [0; 32];
     getrandom::fill(&mut id).map_err(|_| anyhow::anyhow!("OS RNG unavailable"))?;
     let mut epoch = 0u64;
@@ -278,6 +293,7 @@ async fn session(
         // Do not include dialing, TLS, or any time spent waiting to reconnect.
         link.rtt = Some(hello_started.elapsed());
         state.commit(ack)?;
+        live.connected(kind);
         drop(grant);
         let setup_ms = attempt.elapsed().as_secs_f64() * 1e3;
         let total_ms = begin.elapsed().as_secs_f64() * 1e3;
@@ -288,6 +304,14 @@ async fn session(
         );
         let started = Instant::now();
         let before = state.total;
+        // The observer is local to this authenticated carrier. Never credit
+        // a new path for a previous path's elapsed time or unsent bytes.
+        let monitor = auto && matches!(cfg.profile, Profile::Browser | Profile::Balanced);
+        state.delivered =
+            (monitor || cfg.activity.reporting).then(|| quality::observer(&cfg, kind, monitor));
+        if !monitor {
+            link.quic_feedback = None;
+        }
         let event = wire::relay(
             socket,
             link,
@@ -302,10 +326,11 @@ async fn session(
             started.elapsed(),
             lost,
         );
-        losses.observe(lost && prior == state.checkpoint() && started.elapsed() < RECOVERY)?;
         if lost {
+            live.lost();
             crate::diag::emit("recovery", &anyhow::anyhow!("carrier interrupted"));
         }
+        losses.observe(lost && prior == state.checkpoint() && started.elapsed() < RECOVERY)?;
         match event {
             Event::Complete => return Ok(()),
             Event::Lost if state.complete() => return Ok(()),
@@ -356,8 +381,14 @@ pub(crate) async fn serve(
         mode,
         profile,
         history: Mutex::default(),
+        activity: status::Activity::with_reporting(
+            std::env::var_os("ONELINK_SESSION_STATS").is_some_and(|v| v == "1"),
+        ),
     });
     let listener = TcpListener::bind(listen).await?;
+    if cfg.activity.reporting {
+        tokio::spawn(status::report(Arc::downgrade(&cfg)));
+    }
     let (tx, rx) = watch::channel(None);
     if let Some(path) = control {
         let control_tx = tx.clone();
@@ -488,6 +519,16 @@ mod tests {
             assert!(route_unavailable(&Error::from(kind).into()));
         }
     }
+    #[test]
+    fn simultaneous_starts_do_not_wait_sixteen_requests_for_tcp() {
+        for profile in [Profile::Balanced, Profile::Browser] {
+            let mut h = History::default();
+            assert_eq!(h.choose(profile), PathKind::Quic);
+            assert_eq!(h.choose(profile), PathKind::Tcp);
+            assert_eq!(h.choose(profile), PathKind::Quic);
+        }
+    }
+
     #[test]
     fn tcp_after_one_failed_quic_uses_its_own_sample() {
         let mut h = History::default();

@@ -8,6 +8,7 @@ use std::{collections::VecDeque, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::{timeout, Instant};
+mod feedback;
 
 const MAX: usize = 16384;
 // Every session has a guaranteed base. A busy stream can borrow up to
@@ -22,6 +23,10 @@ static EXTRA: Semaphore = Semaphore::const_new(32);
 // maximum retained payload is 64 MiB each way, excluding transport overhead.
 const WEB_BASE: usize = 8;
 const WEB_BLOCKS: usize = 256;
+// Both OL01 native carriers send an ACK after two quiet seconds. Use the
+// same interval for the sender and the download-only liveness deadline.
+const NATIVE_HEARTBEAT: Duration = Duration::from_secs(2);
+const DOWNSTREAM_BURST: usize = 128 * 1024;
 static WEB_TX: Semaphore = Semaphore::const_new(WEB_BLOCKS);
 static WEB_RX: Semaphore = Semaphore::const_new(WEB_BLOCKS);
 fn web_blocks(n: usize) -> usize {
@@ -369,8 +374,12 @@ impl Drop for Window {
         }
     }
 }
+// Only the count of bytes committed to the local application is observable.
+pub(crate) type Observer = Box<dyn FnMut(usize) + Send + Sync>;
+
 #[derive(Default)]
 pub struct State {
+    pub(crate) delivered: Option<Observer>,
     tx: Outbox,
     // Local application bytes already written survive a carrier change.
     // This is never an ACK. The sender must replay this record exactly.
@@ -428,6 +437,9 @@ impl State {
         debug_assert_eq!(done.record.seq, self.next);
         debug_assert_eq!(done.offset, done.record.data.len());
         self.remote_fin = done.record.tag == FIN;
+        if let Some(report) = self.delivered.as_mut() {
+            report(done.offset);
+        }
         self.total = self.total.saturating_add(done.offset as u64);
         self.next += 1;
     }
@@ -666,6 +678,7 @@ async fn relay_active(
         0
     };
     let mut down_bytes = 0usize;
+    let mut feedback = feedback::Feedback::default();
     loop {
         if lost {
             return inbox.handover(state, &mut local_tx, Event::Lost).await;
@@ -684,14 +697,19 @@ async fn relay_active(
             } else {
                 Duration::ZERO
             };
-            if client && link.kind == crate::transport::PathKind::Quic {
-                // A pure download can lose the downlink with no DATA of
-                // our own pending. The peer already emits a 2s heartbeat.
-                down_bytes = if r.tag == DATA {
-                    down_bytes.saturating_add(r.data.len())
-                } else {
-                    0
-                };
+            if client && !https {
+                feedback.progress();
+                // Once a response is flowing there may be no request left to
+                // ACK. A TCP socket can stay established through a black hole.
+                // An empty heartbeat disarms the short deadline during idle.
+                // Do not count HTTP/2, which multiplexes its own PING checks.
+                if r.tag == DATA {
+                    down_bytes = down_bytes
+                        .saturating_add(r.data.len())
+                        .min(DOWNSTREAM_BURST);
+                } else if r.tag == FIN || last_seen.elapsed() >= NATIVE_HEARTBEAT / 2 {
+                    down_bytes = 0;
+                }
             }
             inbox.accept(state, r, cursor)?;
             window.observe((state.tx.base - before) as usize, queued, gap);
@@ -741,6 +759,7 @@ async fn relay_active(
         } else {
             last_seen + Duration::from_secs(7)
         };
+        let mut check_at = None;
         if client && pending {
             let replay = state.tx.base < tcp_replay_end;
             let quiet = if replay {
@@ -752,10 +771,14 @@ async fn relay_active(
             stall = stall
                 .min(last_advance.max(last_seen) + quiet)
                 .min(last_advance + no_progress);
-        } else if down_bytes >= 128 * 1024 && inbox.active.is_none() {
+        } else if down_bytes >= DOWNSTREAM_BURST && inbox.active.is_none() && !complete_pending {
             // Give a healthy, newly quiet sender a full heartbeat interval
-            // plus the usual RTT margin. This adds no idle packets.
-            stall = stall.min(last_seen + Duration::from_secs(2) + silence);
+            // plus the usual RTT margin. QUIC can supply earlier feedback
+            // from the transport when the application has nothing to send.
+            stall = stall.min(last_seen + NATIVE_HEARTBEAT + silence);
+            if !writing && link.quic_feedback.is_some() {
+                check_at = feedback.wake(last_seen);
+            }
         }
         // In particular, a first record blocked on H2 send credit has no
         // outstanding ACK yet. Reverse traffic must not renew this timer.
@@ -764,10 +787,11 @@ async fn relay_active(
             stall = stall.min(start + WRITE_TIMEOUT);
         }
         let wake = if !https && pos == out.len() && !flushing {
-            stall.min(last_sent + Duration::from_secs(2))
+            stall.min(last_sent + NATIVE_HEARTBEAT)
         } else {
             stall
         };
+        let wake = check_at.map_or(wake, |early| wake.min(early));
         let wake = state
             .partial
             .as_ref()
@@ -815,7 +839,15 @@ async fn relay_active(
                 ensure!(!idle, "idle HTTP/2 session expired");
                 return inbox.handover(state, &mut local_tx, Event::Lost).await;
             }
-            ping=true;
+            if let Some(quic) = link.quic_feedback.as_ref().filter(|_| check_at.is_some_and(|t| Instant::now() >= t)) {
+                match feedback.check(quic, link.rtt, stall) {
+                    feedback::Action::Heartbeat => ping=true,
+                    feedback::Action::Keep => continue,
+                    feedback::Action::Lost => return inbox.handover(state, &mut local_tx, Event::Lost).await,
+                }
+            } else {
+                ping=true;
+            }
          }
         }
     }

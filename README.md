@@ -4,15 +4,21 @@
 
 当网络短暂中断，OneLink 会尝试重新验证两端身份，从对方确认的位置继续传输。应用和后端都可以保留原来的套接字。个人模式支持固定使用 HTTPS，也可选择在 QUIC 与 TLS/TCP 之间自动切换。
 
-[下载 Windows 或 Linux 预发布版](https://github.com/GuyueHermit/OneLink/releases/tag/v0.7.0-personal.1) · [运行模式](docs/Usage.md) · [协议原理](docs/Protocol.md) · [测试与复现](TESTING.md)
+[视频播放与断线实测](docs/Playback.md) · [运行模式](docs/Usage.md) · [协议原理](docs/Protocol.md) · [测试与复现](TESTING.md)
 
-> 当前版本为 `v0.7.0-personal.1`，供自有设备之间的实验使用。尚未经过独立安全审计。程序重启、断网时间过长、目标服务关闭连接，都可能使恢复失败。
+> 此分支为 `v0.7.0-personal.2` 私有预览版，兼容使用相同传输方式的 `.1` 服务端。限自有设备实验，尚未通过独立安全审计。重启程序、长时间断网或目标服务关闭连接都可能使恢复失败。
+
+## 观看视频时有什么变化？
+
+原生自动模式会在下载过程中参考 QUIC 和 TCP 最近实际交付的数据来选择后续连接。原有连接继续使用当前通路。大段下载突然中断时，客户端会更早检查连接状态，仍需重新验证身份才能恢复。
+
+在 ClashOne 里点 **连接详情**，可以分别看两条通路的下载速度和恢复次数。播放器存够一段视频后可能暂停下载，速度暂时归零很常见。[查看对照数据与限制](docs/Playback.md)
 
 ## 从 v0.6 升级
 
 **个人模式的两端都要明确选择传输。** 沿用原有证书和 QUIC/TCP 自动切换时，两端启动命令各加 `--native`。选择新 HTTPS 模式时，先为自己管理的服务名签发服务端证书，两端指定同一个 `--https-name`。[启动示例与迁移步骤](docs/Usage.md#personal)
 
-## 本版实测
+## v0.7.0-personal.1 历史测试
 
 192 条同时打开的业务流通过 6 条 HTTPS 连接传送。与本版原生 TCP 对照相比，满载后约 8 秒空闲期内的双向 TLS 字节由 62,976 降到 1,872。模拟所有旧连接同时停止传送后，无论立即发送还是先保持空闲，两组都恢复了 192/192 条原后端连接。
 
@@ -30,7 +36,7 @@
 
 先在一台电脑上试试。这个演示只使用本机回环地址和随机数据，不需要 VPS、订阅、账号或管理员权限。
 
-1. 打开上方下载页，Windows 选名称包含 `windows-x86_64` 的 ZIP，Linux 选 `linux-x86_64-musl` 的压缩包。下载页自动生成的 Source code 只含源代码。
+1. 使用管理员提供并核对过的私有包。Windows 选名称包含 `windows-x86_64` 的 ZIP，Linux 选 `linux-x86_64-musl` 的压缩包。也可按[测试指南](TESTING.md)从源码构建。[旧版下载](https://github.com/GuyueHermit/OneLink/releases/tag/v0.7.0-personal.1)需仓库访问权限。
 2. 解压后进入含有 `README.md` 的目录，打开终端。演示需要 Python 3.11 或以上版本和 OpenSSL 3。Windows 会查找独立安装、Git for Windows 和 PATH 中的 OpenSSL 3。若 Git 附带其他主版本，请单独安装 OpenSSL 3。
 3. 按系统运行下面的命令。第一条显示版本，第二条启动演示。
 

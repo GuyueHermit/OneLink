@@ -2,6 +2,19 @@
 
 [返回首页](README.md) · [运行模式](docs/Usage.md)
 
+## v0.7.0-personal.2 私有预览
+
+本地预览包附带 SHA-256 清单，未发布 GitHub Release，也没有 GitHub Actions 构建来源证明。部署前应从受信渠道核对摘要。此分支没有更改 .1 服务端所需的身份或传输参数。按[播放实验说明](docs/Playback.md)运行新旧对照。
+
+~~~sh
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --release --locked
+cargo build --release --locked
+~~~
+
+若需要二进制分发包，在对应平台以 Python 3.11 或更高版本运行 `python -B tools/package.py --bin <编译出的程序> --revision <完整的40位提交号>`。Linux 目标需静态链接的 x86-64 musl 程序。脚本拒绝覆盖同名归档，打包后会重新解压并运行回环演示。固定文件内容和运行环境后可比较两次归档的 SHA-256。历史版本的验证方法和数据保留在下面。
+
 ## v0.7.0-personal.1
 
 [隐私与恢复报告](docs/Privacy.md)列出 Linux 本机的对照方法、原始 JSON 和复现命令。客户与服务端均为本次源代码。个人模式测试在临时副本里直接调用传输与会话函数，私网入口回归使用编译好的程序。所有证书和数据均为测试生成。
@@ -101,6 +114,8 @@ ONELINK_ISOLATED=1 python3 -B lab/run.py --vm --bin target/release/onelink --out
 
 <a id="verify"></a>
 ## 校验下载
+
+下列来源证明步骤仅适用于由发布工作流签署的历史版本。私有预览包请核对随附清单。
 
 从同一预发布页面下载 `SHA256SUMS.txt`，对照对应的文件名。在 Windows 使用 `Get-FileHash -Algorithm SHA256 文件名`，在 Linux 使用 `sha256sum 文件名`。摘要用于检查文件是否与发布内容一致。自 v0.6.0-personal.1 起，发布流程还对两个压缩包和校验清单生成 GitHub 构建来源证明。使用支持 attestation 的 GitHub CLI，在解压前运行以下命令。把 `ARCHIVE` 换成实际下载文件名。
 

@@ -1,6 +1,6 @@
 [package]
 name = "onelink"
-version = "0.7.0-personal.1"
+version = "0.7.0-personal.2"
 edition = "2021"
 publish = false
 description = "OneLink: authenticated stream recovery and isolated datagrams for a private lab"

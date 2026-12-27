@@ -294,6 +294,7 @@ mod tests {
             peer: vec![leaf],
             verify: std::sync::Arc::new(|| Ok(())),
             rtt: None,
+            quic_feedback: None,
             kind: PathKind::Tcp,
         }
     }
